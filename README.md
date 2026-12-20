@@ -10,9 +10,19 @@ has one shared, testable step engine and two frontends:
   `verify`, `status` with deterministic exit codes, no prompts, and no silent
   privilege escalation.
 
-The first implemented step is `cleanup` (remove selected Omarchy preinstalled
-packages and desktop launchers). Future steps (`links`, `zsh`, `apps`, `git`,
-etc.) plug into the same engine.
+Implemented steps run in this order (hardware/devices first):
+
+1. `tpm` — desktop TPM2 LUKS auto-unlock (PCRs 7+9+12), idempotent per boot,
+   refreshing a stale/missing TPM2 token while preserving the password keyslot.
+2. `openrgb` — ensure `openrgb` is installed and turn off the motherboard Aura
+   LED controller (skips machines with no detected device).
+3. `keyboard` — install the CIDOO QK61 wired VIA/QMK udev rule and reload
+   hidraw rules.
+4. `cleanup` — remove selected Omarchy preinstalled packages and desktop
+   launchers.
+
+Future steps (`apps`, `system config`, `links`, `zsh`, `git`, etc.) plug into
+the same engine.
 
 ## Architecture
 
@@ -22,7 +32,10 @@ internal/
   engine/                  step interface, Plan/Action/Result types, engine
   system/                  real OS env: $HOME, ExecRunner, euid
   steps/
-    steps.go               step registry (canonical execution order)
+    steps.go               step registry: tpm, openrgb, keyboard, cleanup
+    tpm/                   TPM2 LUKS auto-unlock step + tests
+    openrgb/               OpenRGB LED off step + tests
+    keyboard/              CIDOO QK61 VIA/QMK udev rule step + tests
     cleanup/               cleanup step + tests
   cli/                     non-interactive agent CLI + JSON contract + tests
   tui/                     Bubble Tea human interface + tests
@@ -43,6 +56,12 @@ Key rules of the engine:
 - `HOME` is bound from `$HOME`; `OMARCHY_SETUP_APPLICATIONS_DIR` overrides the
   default `$HOME/.local/share/applications`; external commands go through an
   injectable `Runner`, so tests use a temp HOME and a fake package runner.
+- Hardware steps inject their paths/config through step constructors
+  (`tpm.NewWithConfig`, `keyboard.NewWithConfig`) so tests use temp root/status
+  paths and never touch the real system.
+- Non-root Plan/Verify never prompt or invoke privileged commands. Steps that
+  need root use the engine's `root_required` contract with the exact command;
+  the TUI shows it and runs it with `sudo` only after explicit confirmation.
 
 ## Install from a release
 
@@ -82,11 +101,16 @@ Run `rn-setup` with no arguments on a TTY (or `rn-setup tui`).
   confirm (`n`/`esc` cancels).
 - **Applying**: spinner and live logs. Dry-run never modifies the machine.
 - **Root confirmation**: if a step needs root, the TUI does **not** escalate.
-  It shows the exact command (e.g. `sudo pacman -Rns --noconfirm -- cliamp`)
-  and, only after explicit `y`/`enter`, suspends itself via `tea.ExecProcess`
-  and runs that command with `sudo` so sudo can ask for the password
-  interactively. After it succeeds, the TUI resumes and finishes remaining
-  non-root changes (launchers) and verifies. `pkexec` is never used.
+  It shows the exact command (e.g. `sudo pacman -Rns --noconfirm -- cliamp`,
+  `sudo pacman -S --noconfirm --needed openrgb`, or the self-exec commands
+  `sudo /path/to/rn-setup apply --only tpm --yes` /
+  `sudo /path/to/rn-setup apply --only keyboard --yes`) and, only after
+  explicit `y`/`enter`, suspends itself via `tea.ExecProcess` and runs that
+  command with `sudo` so sudo (and `systemd-cryptenroll`) can ask for the
+  password interactively on the TTY. After it succeeds, the TUI resumes,
+  re-runs the steps as the normal user, finishes remaining non-root changes
+  and verifies; a step whose root work is done reports `satisfied` so there is
+  no root loop. `pkexec` is never used.
 - **Results**: per-step applied actions and verification result; `esc` returns
   to step selection and refreshes status, `v` re-verifies, `q` quits.
 
@@ -99,11 +123,11 @@ never prompts for input/password, and never invokes `sudo` or `pkexec`
 automatically.
 
 ```sh
-rn-setup list   [--json] [--only cleanup]
-rn-setup plan   [--json] [--only cleanup]
-rn-setup apply  [--json] [--only cleanup] [--dry-run] [--yes]
-rn-setup verify [--json] [--only cleanup]
-rn-setup status [--json] [--only cleanup]
+rn-setup list   [--json] [--only tpm,openrgb,keyboard,cleanup]
+rn-setup plan   [--json] [--only tpm,openrgb,keyboard,cleanup]
+rn-setup apply  [--json] [--only tpm,openrgb,keyboard,cleanup] [--dry-run] [--yes]
+rn-setup verify [--json] [--only tpm,openrgb,keyboard,cleanup]
+rn-setup status [--json] [--only tpm,openrgb,keyboard,cleanup]
 rn-setup version [--json]
 rn-setup help
 ```
@@ -124,10 +148,11 @@ Examples:
 # Read-only inspection
 rn-setup list --json
 rn-setup status --json
-rn-setup plan --only cleanup --json
+rn-setup plan --only tpm,openrgb,keyboard,cleanup --json
 rn-setup verify --json
 
 # Dry-run apply (read-only, no root needed)
+rn-setup apply --only tpm,openrgb,keyboard,cleanup --dry-run --json
 rn-setup apply --only cleanup --dry-run --json
 
 # Real apply by an agent/human with authorization
@@ -137,7 +162,14 @@ rn-setup apply --only cleanup --yes --json
 On the real machine, `apply --only cleanup --yes --json` as a normal user with
 packages installed returns `root_required` (exit 3) with the exact command to
 run, because packages are removed before launchers. If only launchers remain,
-no root is required and apply succeeds directly.
+no root is required and apply succeeds directly. Likewise `tpm` and `keyboard`
+return `root_required` with a self-exec command
+(`sudo /path/to/rn-setup apply --only tpm --yes`,
+`sudo /path/to/rn-setup apply --only keyboard --yes`), and `openrgb` returns
+`sudo pacman -S --noconfirm --needed openrgb` when the package is missing.
+Agent mode never prompts or auto-escalates; running the `tpm` root command
+interactively is what lets `systemd-cryptenroll` prompt for the current LUKS
+passphrase when a token refresh is needed.
 
 ### JSON contract
 
@@ -204,6 +236,110 @@ partial results. Error codes:
 | `3` | `root_required` (structured error, no escalation attempted). |
 | `4` | `confirmation_required` (destructive apply needs `--yes`). |
 
+## Implemented step: `tpm` (TPM2 LUKS auto-unlock)
+
+Desktop step for the root LUKS2 volume (`00000000-0000-0000-0000-000000000000`
+by default; detected from `/proc/cmdline` `rd.luks.name=<UUID>=root`, also
+`rd.luks.uuid=` / `cryptdevice=UUID=...`, with the known UUID as fallback).
+`Destructive` is false: refreshing replaces only the TPM2 token/keyslot.
+
+- **Boot config** (root writes, backups to `*.rn-setup.bak` only when changing
+  an existing file):
+  - `/etc/mkinitcpio.conf.d/zz-tpm-systemd.conf` contains
+    `HOOKS=(base systemd plymouth autodetect microcode modconf kms keyboard sd-vconsole block sd-encrypt filesystems fsck)`
+    (accepts a file whose `HOOKS=` line matches, even without comments).
+  - `/etc/kernel/cmdline` contains `rd.luks.name=<UUID>=root` and
+    `rd.luks.options=<UUID>=discard,no-read-workqueue,tpm2-device=auto`,
+    preserving all other tokens (`cryptdevice=...`, `root=/dev/mapper/root`,
+    etc.).
+  - When either config changes, root Apply runs
+    `omarchy boot rebuild linux-omarchy` (injectable kernel package) and
+    reports that a reboot is required.
+- **TPM token** (root only): reads LUKS2 token metadata with
+  `cryptsetup luksDump --dump-json-metadata <device>` and checks for a
+  `systemd-tpm2` token bound to PCRs `7+9+12`, then tests it with
+  `cryptsetup open --test-passphrase --token-only <device>` (non-interactive,
+  no passphrase prompt). If missing, stale or bound to the wrong PCRs, root
+  Apply runs the interactive refresh
+  `systemd-cryptenroll --wipe-slot=tpm2 --tpm2-device=auto --tpm2-pcrs=7+9+12 <device>`,
+  which prompts for the existing LUKS passphrase on the TTY and preserves
+  password keyslots. `--unlock` and plaintext passphrases are never used.
+  After refreshing, the token metadata and `--test-passphrase` are verified
+  again.
+- **Status stamp**: only after success root Apply atomically writes
+  `/var/lib/rn-setup/tpm-status.json` (mode 0644, world-readable, no secrets)
+  containing `boot_id`, `luks_uuid`, `verified`, `tpm2_pcrs`, `verified_at`
+  and optional `reboot_required`.
+- **Non-root behavior**: Plan/Status/Verify read only world-readable files
+  (`/etc/...`, `/proc/cmdline`, `/proc/sys/kernel/random/boot_id`, the status
+  stamp) and never prompt or run `cryptsetup`. If configs are missing/wrong or
+  the stamp is missing/stale (including after a reboot, when `boot_id`
+  changes), Plan reports pending root changes with the exact command
+  `sudo <resolved-exe> apply --only tpm --yes` (root flow uses the actual
+  executable path, not literal `/proc/self/exe`, so `sudo` does not re-exec
+  itself). After Omarchy updates kernel/initrd/cmdline, PCR 9/12 measurements
+  change; the password fallback still boots, and re-running `rn-setup`
+  detects the stale token after boot, refreshes it, verifies it and writes a
+  new stamp.
+- **Verify**: root verifies boot config plus live token metadata and
+  `--test-passphrase`; non-root verifies boot config plus a verified stamp
+  matching the current `boot_id` and LUKS UUID. A refresh failure never writes
+  the stamp. Injectable paths/config live in `tpm.Config` (`EtcDir`,
+  `ProcDir`, `DevDir`, `StateDir`, `SelfExe`, `FallbackUUID`, `KernelPackage`,
+  `PCRs`).
+
+## Implemented step: `openrgb`
+
+- **Package**: checked with `pacman -Q openrgb`. If missing, Plan shows a
+  `package_install` change, `RequiresRoot: true`, and
+  `root_argv ["pacman", "-S", "--noconfirm", "--needed", "openrgb"]` (engine
+  prefixes `sudo`). The TUI root flow runs that install command, then re-runs
+  the step as the normal user; agent mode returns `root_required`. Root Apply
+  can also install and continue in one run. If the package was just
+  installed, the TUI root flow finishes the LED change on the re-run; a
+  direct root Apply installs then turns the device off and verifies.
+- **Device detection**: with the package installed, runs read-only
+  `openrgb --list-devices` and parses lines like
+  `0: ASUS TUF GAMING B550M-PLUS WIFI II` (prefers device 0, otherwise the
+  first detected device).
+- **Turning off**: if a device exists and the per-user marker
+  `~/.local/state/rn-setup/openrgb-off` is absent or names a different
+  device/board, Plan includes `openrgb_off` ("Turn off <device> with
+  `openrgb -d 0 -m Off`") and Apply runs `openrgb -d <id> -m Off`, requires
+  exit 0, then atomically writes the marker (mode 0600, content
+  `<id>\t<name>`). No root is needed after the package is installed (the
+  package's udev rule grants access). Dry-run never runs the off command or
+  writes the marker.
+- **No device (e.g. laptop)**: satisfied/skipped without failure, with a
+  summary explaining no RGB device was detected; Verify is OK.
+- **Verify** checks the package is installed, the device is detected, and the
+  marker matches the current device (or no device detected -> OK). Re-running
+  is idempotent: once the marker matches, Plan has no changes and Apply is a
+  no-op.
+
+## Implemented step: `keyboard` (CIDOO QK61 VIA/QMK udev rule)
+
+Step ID `keyboard`. Installs the exact udev rule
+`/etc/udev/rules.d/60-cidoo-qk61.rules`:
+
+```udev
+# CIDOO QK61 wired — VIA/QMK raw HID (usage page 0xFF60)
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="36b0", ATTRS{idProduct}=="3035", TAG+="uaccess"
+```
+
+- **Plan/Verify** are read-only: compare file contents (trailing newline
+  normalized). Missing or different content -> pending change; exact match ->
+  satisfied/Verify OK.
+- **Apply** (root) writes the rule atomically (backing up a different existing
+  file to `*.rn-setup.bak`) and runs, in order:
+  `udevadm control --reload-rules`,
+  `udevadm trigger --action=change --subsystem-match=hidraw`, and
+  `udevadm settle`. No package installs and no prompts besides sudo.
+- **Non-root** returns `RootRequiredError` with the exact self-exec command
+  `sudo <resolved-exe> apply --only keyboard --yes`, so the TUI root flow
+  works and re-runs the step as the user afterwards (satisfied, no loop).
+  Injectable `EtcDir`/`SelfExe` live in `keyboard.Config`.
+
 ## Implemented step: `cleanup`
 
 Mirrors the decisions in `rmnicola/Dotfiles` `setup/modules/cleanup.sh`:
@@ -247,6 +383,10 @@ If root is needed and unavailable (agent CLI), nothing is touched and
    dry-run non-mutation, apply, root-required, idempotency and verify.
 6. Mark `Destructive()` true when the step deletes data so both TUI and CLI
    confirmation gates apply; update this README.
+7. For steps needing root file writes plus commands, use the self-exec pattern
+   (`sudo <resolved-exe> apply --only <step> --yes`) or a concrete command in
+   `RootArgv`; keep paths/config injectable via step constructors and never
+   call `sudo`/`pkexec` from step code.
 
 ## Development and tests
 
@@ -264,6 +404,8 @@ make build VERSION=v0.1.0      # embeds version
 ./bin/rn-setup --help
 ./bin/rn-setup list --json
 ./bin/rn-setup plan --json
+./bin/rn-setup plan --only tpm,openrgb,keyboard --json
+./bin/rn-setup apply --only tpm,openrgb,keyboard --dry-run --json
 ./bin/rn-setup apply --dry-run --json
 ./bin/rn-setup status --json
 ./bin/rn-setup verify --json
@@ -271,10 +413,15 @@ make build VERSION=v0.1.0      # embeds version
 bash -n install.sh
 ```
 
-Unit tests cover cleanup behavior (exact lists, plan/dry-run read-only, apply
-with fake pacman runner, symlink launchers, launchers-only without root,
-root-required no-touch, idempotent second run, failure verification), the
-engine, CLI JSON/exit codes, and TUI view/state transitions. Tests never
+Unit tests cover step registry order (`tpm`, `openrgb`, `keyboard`, `cleanup`),
+TPM plan/apply/verify with fake runner and temp Etc/Proc/Dev/State paths
+(config backup/rebuild, stale-token refresh, status stamp, dry-run, root
+re-exec flow without loops), OpenRGB package install / device off / marker /
+no-device laptop skip / dry-run / idempotency, keyboard udev rule plan/apply/
+verify/udevadm failures/dry-run, cleanup behavior (exact lists, plan/dry-run
+read-only, apply with fake runner, symlink launchers, launchers-only without
+root, root-required no-touch, idempotent second run, failure verification),
+the engine, CLI JSON/exit codes, and TUI view/state transitions. Tests never
 touch the real system or run sudo.
 
 ## Releases

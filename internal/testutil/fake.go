@@ -16,7 +16,7 @@ type Call struct {
 	Args []string
 }
 
-// FakeRunner simulates pacman -Q / pacman -Rns for tests.
+// FakeRunner simulates pacman -Q / pacman -Rns / pacman -S for tests.
 type FakeRunner struct {
 	mu            sync.Mutex
 	Installed     map[string]bool
@@ -44,14 +44,22 @@ func (f *FakeRunner) Run(_ context.Context, name string, args ...string) (engine
 
 	switch {
 	case name == "pacman" && len(args) >= 3 && args[0] == "-Q" && args[1] == "--":
-		if f.QueryErr != nil {
-			return engine.CmdResult{}, f.QueryErr
+		return f.queryPackage(args[len(args)-1])
+
+	case name == "pacman" && len(args) == 2 && args[0] == "-Q":
+		return f.queryPackage(args[1])
+
+	case name == "pacman" && len(args) > 0 && args[0] == "-S":
+		for _, arg := range args[1:] {
+			if strings.HasPrefix(arg, "-") {
+				continue
+			}
+			if f.Installed == nil {
+				f.Installed = make(map[string]bool)
+			}
+			f.Installed[arg] = true
 		}
-		pkg := args[len(args)-1]
-		if f.Installed[pkg] {
-			return engine.CmdResult{Stdout: pkg + " 1.0-1\n", ExitCode: 0}, nil
-		}
-		return engine.CmdResult{Stderr: fmt.Sprintf("error: package '%s' was not found", pkg), ExitCode: 1}, nil
+		return engine.CmdResult{ExitCode: 0}, nil
 
 	case name == "pacman" && len(args) > 0 && args[0] == "-Rns":
 		if f.RemoveResult != nil {
@@ -77,6 +85,16 @@ func (f *FakeRunner) Run(_ context.Context, name string, args ...string) (engine
 		return engine.CmdResult{ExitCode: 0}, nil
 	}
 	return engine.CmdResult{Stderr: "unexpected command: " + name + " " + strings.Join(args, " ")}, nil
+}
+
+func (f *FakeRunner) queryPackage(pkg string) (engine.CmdResult, error) {
+	if f.QueryErr != nil {
+		return engine.CmdResult{}, f.QueryErr
+	}
+	if f.Installed[pkg] {
+		return engine.CmdResult{Stdout: pkg + " 1.0-1\n", ExitCode: 0}, nil
+	}
+	return engine.CmdResult{Stderr: fmt.Sprintf("error: package '%s' was not found", pkg), ExitCode: 1}, nil
 }
 
 // RnsCalls returns recorded pacman -Rns invocations.

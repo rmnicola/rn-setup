@@ -6,11 +6,18 @@ package steps
 import (
 	"github.com/rmnicola/rn-setup/internal/engine"
 	"github.com/rmnicola/rn-setup/internal/steps/cleanup"
+	"github.com/rmnicola/rn-setup/internal/steps/keyboard"
+	"github.com/rmnicola/rn-setup/internal/steps/openrgb"
+	"github.com/rmnicola/rn-setup/internal/steps/tpm"
 )
 
-// All returns every registered setup step in the canonical order.
+// All returns every registered setup step in the canonical order:
+// hardware/devices first, then cleanup, then future apps/system config steps.
 func All() []engine.Step {
 	return []engine.Step{
+		tpm.New(),
+		openrgb.New(),
+		keyboard.New(),
 		cleanup.New(),
 	}
 }
