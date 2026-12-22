@@ -20,9 +20,12 @@ Implemented steps run in this order (hardware/devices first):
    hidraw rules.
 4. `cleanup` — remove selected Omarchy preinstalled packages and desktop
    launchers.
+5. `links` — symlink every `links.manifest` entry of the Dotfiles checkout into
+   `$HOME`, backing up anything already there.
+6. `apps` — install the latest Superwhisper dictation, Firefox (and its
+   theme), rn-pad, Yapfast and ZapFast.
 
-Future steps (`apps`, `system config`, `links`, `zsh`, `git`, etc.) plug into
-the same engine.
+Future steps (`system config`, `git`, etc.) plug into the same engine.
 
 ## Architecture
 
@@ -32,11 +35,13 @@ internal/
   engine/                  step interface, Plan/Action/Result types, engine
   system/                  real OS env: $HOME, ExecRunner, euid
   steps/
-    steps.go               step registry: tpm, openrgb, keyboard, cleanup
+    steps.go               step registry: tpm, openrgb, keyboard, cleanup, links, apps
     tpm/                   TPM2 LUKS auto-unlock step + tests
     openrgb/               OpenRGB LED off step + tests
     keyboard/              CIDOO QK61 VIA/QMK udev rule step + tests
     cleanup/               cleanup step + tests
+    links/                 dotfiles symlink step + tests
+    apps/                  applications step (releases, Firefox) + tests
   cli/                     non-interactive agent CLI + JSON contract + tests
   tui/                     Bubble Tea human interface + tests
   testutil/                shared test fake for pacman
@@ -58,7 +63,9 @@ Key rules of the engine:
   injectable `Runner`, so tests use a temp HOME and a fake package runner.
 - Hardware steps inject their paths/config through step constructors
   (`tpm.NewWithConfig`, `keyboard.NewWithConfig`) so tests use temp root/status
-  paths and never touch the real system.
+  paths and never touch the real system. `links.NewWithConfig` injects the
+  Dotfiles checkout and clock; `apps.NewWithConfig` injects the HTTP client and
+  GitHub base URLs.
 - Non-root Plan/Verify never prompt or invoke privileged commands. Steps that
   need root use the engine's `root_required` contract with the exact command;
   the TUI shows it and runs it with `sudo` only after explicit confirmation.
@@ -123,11 +130,11 @@ never prompts for input/password, and never invokes `sudo` or `pkexec`
 automatically.
 
 ```sh
-rn-setup list   [--json] [--only tpm,openrgb,keyboard,cleanup]
-rn-setup plan   [--json] [--only tpm,openrgb,keyboard,cleanup]
-rn-setup apply  [--json] [--only tpm,openrgb,keyboard,cleanup] [--dry-run] [--yes]
-rn-setup verify [--json] [--only tpm,openrgb,keyboard,cleanup]
-rn-setup status [--json] [--only tpm,openrgb,keyboard,cleanup]
+rn-setup list   [--json] [--only tpm,openrgb,keyboard,cleanup,links,apps]
+rn-setup plan   [--json] [--only tpm,openrgb,keyboard,cleanup,links,apps]
+rn-setup apply  [--json] [--only tpm,openrgb,keyboard,cleanup,links,apps] [--dry-run] [--yes]
+rn-setup verify [--json] [--only tpm,openrgb,keyboard,cleanup,links,apps]
+rn-setup status [--json] [--only tpm,openrgb,keyboard,cleanup,links,apps]
 rn-setup version [--json]
 rn-setup help
 ```
@@ -148,11 +155,11 @@ Examples:
 # Read-only inspection
 rn-setup list --json
 rn-setup status --json
-rn-setup plan --only tpm,openrgb,keyboard,cleanup --json
+rn-setup plan --only tpm,openrgb,keyboard,cleanup,links,apps --json
 rn-setup verify --json
 
 # Dry-run apply (read-only, no root needed)
-rn-setup apply --only tpm,openrgb,keyboard,cleanup --dry-run --json
+rn-setup apply --only tpm,openrgb,keyboard,cleanup,links,apps --dry-run --json
 rn-setup apply --only cleanup --dry-run --json
 
 # Real apply by an agent/human with authorization
@@ -167,6 +174,7 @@ return `root_required` with a self-exec command
 (`sudo /path/to/rn-setup apply --only tpm --yes`,
 `sudo /path/to/rn-setup apply --only keyboard --yes`), and `openrgb` returns
 `sudo pacman -S --noconfirm --needed openrgb` when the package is missing.
+`apps` groups its missing packages into a single `sudo pacman -S` command.
 Agent mode never prompts or auto-escalates; running the `tpm` root command
 interactively is what lets `systemd-cryptenroll` prompt for the current LUKS
 passphrase when a token refresh is needed.
@@ -366,6 +374,54 @@ Order of operations matches the shell module: packages first, then launchers.
 If root is needed and unavailable (agent CLI), nothing is touched and
 `root_required` is returned.
 
+## Implemented step: `links` (dotfiles symlinks)
+
+Port of `setup/modules/links.sh` from `rmnicola/Dotfiles`. Never needs root.
+
+- **Checkout**: `$DOTFILES_DIR`, or `~/Documents/Dotfiles` by default. A missing
+  checkout, manifest or source file is an error.
+- **Manifest**: each `links.manifest` line is `<source> <target>`, linking
+  `$HOME/<target>` to `<checkout>/config/<source>`. Blank and `#` lines are
+  skipped. Any other field count, paths escaping their root, and duplicate or
+  nested targets are errors, reported before anything changes.
+- **Per entry**: a symlink already pointing to the source is left alone; a
+  missing target is linked; any other file, directory or symlink is first moved
+  to `~/.local/state/dotfiles/backups/<YYYYmmdd-HHMMSS>/<target>`. An existing
+  backup directory is never reused.
+- A target whose parent directory is itself a link into the checkout is
+  refused, because backing it up would move the versioned file.
+- **Verify** lists each missing or wrong link.
+
+## Implemented step: `apps`
+
+Port of `setup/modules/apps.sh` from `rmnicola/Dotfiles`. Versions are never
+pinned.
+
+- **Packages** (root): missing `superwhisper-bin` and `firefox` are installed
+  by one `pacman -S --noconfirm --needed -- <missing>` command, so there is a
+  single authorization. Everything below runs as the normal user; a root run
+  installs the packages and then asks to re-run as the user.
+- **Superwhisper dictation**: when `~/.config/omarchy/defaults/dictation` is
+  not `superwhisper`, runs
+  `omarchy install dictation superwhisper --background`. That installer
+  configures the user's own session and owns the shortcuts, which is why it is
+  not run with `sudo`.
+- **Firefox theme**: sets `extensions.activeThemeID` to
+  `default-theme@mozilla.org` in the default profile's `user.js`. Skipped, with
+  a note, until Firefox has created a profile.
+- **rn-pad**: compares `~/.local/bin/rn-pad` with the sha256 published in the
+  latest `rmnicola/rn-pad` release and replaces it only when they differ. If
+  `~/.config/systemd/user/rn-pad.service` exists it is enabled, and restarted
+  only when the binary changed.
+- **Yapfast and ZapFast**: extracted from the latest Arch package release into
+  `~/.local`. Skipped when `~/.local/state/rn-setup/apps/<app>.version` matches
+  the latest tag and the binary is executable. When the release publishes
+  checksum files the package must be listed and match; when it publishes none,
+  the install proceeds with a warning in the result message.
+- **Network**: Plan reads release metadata only. If that lookup fails, the app
+  is reported as pending with the reason, so planning works offline, and Apply
+  fails. Verify is local only and does not report outdated versions.
+
 ## Adding a step
 
 1. Create `internal/steps/<id>/<id>.go` implementing `engine.Step`:
@@ -413,7 +469,8 @@ make build VERSION=v0.1.0      # embeds version
 bash -n install.sh
 ```
 
-Unit tests cover step registry order (`tpm`, `openrgb`, `keyboard`, `cleanup`),
+Unit tests cover step registry order (`tpm`, `openrgb`, `keyboard`, `cleanup`,
+`links`, `apps`),
 TPM plan/apply/verify with fake runner and temp Etc/Proc/Dev/State paths
 (config backup/rebuild, stale-token refresh, status stamp, dry-run, root
 re-exec flow without loops), OpenRGB package install / device off / marker /
@@ -421,6 +478,9 @@ no-device laptop skip / dry-run / idempotency, keyboard udev rule plan/apply/
 verify/udevadm failures/dry-run, cleanup behavior (exact lists, plan/dry-run
 read-only, apply with fake runner, symlink launchers, launchers-only without
 root, root-required no-touch, idempotent second run, failure verification),
+links (fresh, idempotent, backups, wrong symlinks, invalid manifests), apps
+(against a local HTTP server faking GitHub: checksums, markers, rn-pad service,
+grouped root command, Firefox theme, offline behavior),
 the engine, CLI JSON/exit codes, and TUI view/state transitions. Tests never
 touch the real system or run sudo.
 

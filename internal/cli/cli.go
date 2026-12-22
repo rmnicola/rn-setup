@@ -545,6 +545,7 @@ Flags:
 Environment:
   HOME                            Bounded user home directory
   OMARCHY_SETUP_APPLICATIONS_DIR  Override ~/.local/share/applications
+  DOTFILES_DIR                    Override ~/Documents/Dotfiles (links step)
 
 Exit codes:
   0  success (plan/status/apply dry-run ok; verify passed)
