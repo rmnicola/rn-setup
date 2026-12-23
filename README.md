@@ -12,7 +12,7 @@ has one shared, testable step engine and two frontends:
 
 Implemented steps run in this order (hardware/devices first):
 
-1. `tpm` — desktop TPM2 LUKS auto-unlock (PCRs 7+9+12), idempotent per boot,
+1. `tpm` — desktop TPM2 LUKS auto-unlock (PCRs 7+12), idempotent per boot,
    refreshing a stale/missing TPM2 token while preserving the password keyslot.
 2. `openrgb` — ensure `openrgb` is installed and turn off the motherboard Aura
    LED controller (skips machines with no detected device).
@@ -265,13 +265,17 @@ by default; detected from `/proc/cmdline` `rd.luks.name=<UUID>=root`, also
     reports that a reboot is required.
 - **TPM token** (root only): reads LUKS2 token metadata with
   `cryptsetup luksDump --dump-json-metadata <device>` and checks for a
-  `systemd-tpm2` token bound to PCRs `7+9+12`, then tests it with
+  `systemd-tpm2` token bound to PCRs `7+12`, then tests it with
   `cryptsetup open --test-passphrase --token-only <device>` (non-interactive,
   no passphrase prompt). If missing, stale or bound to the wrong PCRs, root
   Apply runs the interactive refresh
-  `systemd-cryptenroll --wipe-slot=tpm2 --tpm2-device=auto --tpm2-pcrs=7+9+12 <device>`,
+  `systemd-cryptenroll --wipe-slot=tpm2 --tpm2-device=auto --tpm2-pcrs=7+12 <device>`,
   which prompts for the existing LUKS passphrase on the TTY and preserves
-  password keyslots. `--unlock` and plaintext passphrases are never used.
+  password keyslots. PCR 9 (kernel/initrd measurements) is deliberately
+  not bound on this desktop (sole physical access to the machine; Secure
+  Boot still authenticates the kernel), so kernel updates and initramfs
+  rebuilds do not invalidate the token. `--unlock` and plaintext
+  passphrases are never used.
   After refreshing, the token metadata and `--test-passphrase` are verified
   again.
 - **Status stamp**: only after success root Apply atomically writes

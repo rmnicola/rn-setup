@@ -24,7 +24,7 @@ const ID = "tpm"
 // and future machines.
 const (
 	DefaultUUID         = "00000000-0000-0000-0000-000000000000"
-	DefaultPCRs         = "7+9+12"
+	DefaultPCRs         = "7+12"
 	DefaultKernel       = "linux-omarchy"
 	DropInHooks         = "HOOKS=(base systemd plymouth autodetect microcode modconf kms keyboard sd-vconsole block sd-encrypt filesystems fsck)"
 	DropInContent       = "# Managed by rn-setup: desktop TPM2 disk unlock.\n# systemd initramfs + sd-encrypt supports the LUKS2 systemd-tpm2 token.\n" + DropInHooks + "\n"
@@ -157,7 +157,7 @@ func (s *Step) ID() string        { return ID }
 func (s *Step) Title() string     { return "TPM2 LUKS auto-unlock" }
 func (s *Step) Destructive() bool { return false }
 func (s *Step) Description() string {
-	return "Configure systemd/sd-encrypt mkinitcpio hooks and TPM2 LUKS auto-unlock for the root volume (PCRs 7+9+12); verify or refresh a stale TPM2 token per boot while preserving the password keyslot."
+	return "Configure systemd/sd-encrypt mkinitcpio hooks and TPM2 LUKS auto-unlock for the root volume (PCRs 7+12); verify or refresh a stale TPM2 token per boot while preserving the password keyslot."
 }
 
 type inspected struct {

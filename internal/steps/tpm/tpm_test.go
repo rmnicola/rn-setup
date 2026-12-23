@@ -61,7 +61,7 @@ func (f *fakeRunner) Run(_ context.Context, name string, args ...string) (engine
 		}
 		pcrs := f.pcrs
 		if len(pcrs) == 0 {
-			pcrs = []int{7, 9, 12}
+			pcrs = []int{7, 12}
 		}
 		switch f.metadataMode {
 		case "none":
@@ -92,7 +92,7 @@ func (f *fakeRunner) Run(_ context.Context, name string, args ...string) (engine
 		if f.enrollEffective {
 			f.tokenWorks = true
 			f.metadataMode = "ok"
-			f.pcrs = []int{7, 9, 12}
+			f.pcrs = []int{7, 12}
 		}
 		return engine.CmdResult{ExitCode: 0}, nil
 
@@ -150,7 +150,7 @@ func newFixture(t *testing.T) *fixture {
 		uuid:  DefaultUUID,
 		runner: &fakeRunner{
 			metadataMode: "none",
-			pcrs:         []int{7, 9, 12},
+			pcrs:         []int{7, 12},
 		},
 	}
 	f.cfg = Config{
@@ -374,7 +374,7 @@ func TestRootApplyConfiguresRebuildsEnrollsVerifiesAndStamps(t *testing.T) {
 		t.Errorf("omarchy rebuild calls = %+v", rebuildCalls)
 	}
 	enrollCalls := f.runner.callsFor("systemd-cryptenroll")
-	wantEnroll := []string{"--wipe-slot=tpm2", "--tpm2-device=auto", "--tpm2-pcrs=7+9+12", device}
+	wantEnroll := []string{"--wipe-slot=tpm2", "--tpm2-device=auto", "--tpm2-pcrs=7+12", device}
 	if len(enrollCalls) != 1 || !reflect.DeepEqual(enrollCalls[0].args, wantEnroll) {
 		t.Errorf("systemd-cryptenroll calls = %+v, want args %v", enrollCalls, wantEnroll)
 	}
@@ -840,9 +840,9 @@ func TestFallbackUUIDUsedWhenRuntimeCmdlineMissing(t *testing.T) {
 }
 
 func TestParseTPMTokenPCRs(t *testing.T) {
-	md := `{"tokens":{"0":{"type":"systemd-tpm2","keyslots":["1"],"tpm2-pcrs":[7,9,12]}}}`
+	md := `{"tokens":{"0":{"type":"systemd-tpm2","keyslots":["1"],"tpm2-pcrs":[7,12]}}}`
 	pcrs, found, err := parseTPMTokenPCRs(md, DefaultPCRs)
-	if err != nil || !found || !reflect.DeepEqual(pcrs, []int{7, 9, 12}) {
+	if err != nil || !found || !reflect.DeepEqual(pcrs, []int{7, 12}) {
 		t.Fatalf("parse = pcrs=%v found=%v err=%v", pcrs, found, err)
 	}
 	_, found, err = parseTPMTokenPCRs(`{"tokens":{"0":{"type":"systemd-fido2"}}}`, DefaultPCRs)
