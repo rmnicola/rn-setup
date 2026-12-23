@@ -12,7 +12,7 @@ has one shared, testable step engine and two frontends:
 
 Implemented steps run in this order (hardware/devices first):
 
-1. `tpm` — desktop TPM2 LUKS auto-unlock (PCRs 7+12), idempotent per boot,
+1. `tpm` — desktop TPM2 LUKS auto-unlock (PCRs 7+12), idempotent,
    refreshing a stale/missing TPM2 token while preserving the password keyslot.
 2. `openrgb` — ensure `openrgb` is installed and turn off the motherboard Aura
    LED controller (skips machines with no detected device).
@@ -285,17 +285,19 @@ by default; detected from `/proc/cmdline` `rd.luks.name=<UUID>=root`, also
 - **Non-root behavior**: Plan/Status/Verify read only world-readable files
   (`/etc/...`, `/proc/cmdline`, `/proc/sys/kernel/random/boot_id`, the status
   stamp) and never prompt or run `cryptsetup`. If configs are missing/wrong or
-  the stamp is missing/stale (including after a reboot, when `boot_id`
-  changes), Plan reports pending root changes with the exact command
+  the stamp is missing or does not match the configured LUKS UUID/PCRs,
+  Plan reports pending root changes with the exact command
   `sudo <resolved-exe> apply --only tpm --yes` (root flow uses the actual
   executable path, not literal `/proc/self/exe`, so `sudo` does not re-exec
-  itself). After Omarchy updates kernel/initrd/cmdline, PCR 9/12 measurements
-  change; the password fallback still boots, and re-running `rn-setup`
-  detects the stale token after boot, refreshes it, verifies it and writes a
-  new stamp.
+  itself). The stamp is a one-time verification record: its `boot_id` is
+  informational and is **not** required to match the current boot, so
+  Plan stays satisfied across reboots (desktop decision). After Omarchy
+  updates that change PCR 7/12 measurements, the password fallback still
+  boots, and re-running `rn-setup` as root detects the stale token,
+  refreshes it, verifies it and rewrites the stamp.
 - **Verify**: root verifies boot config plus live token metadata and
   `--test-passphrase`; non-root verifies boot config plus a verified stamp
-  matching the current `boot_id` and LUKS UUID. A refresh failure never writes
+  matching the configured LUKS UUID and PCR binding (any boot). A refresh failure never writes
   the stamp. Injectable paths/config live in `tpm.Config` (`EtcDir`,
   `ProcDir`, `DevDir`, `StateDir`, `SelfExe`, `FallbackUUID`, `KernelPackage`,
   `PCRs`).

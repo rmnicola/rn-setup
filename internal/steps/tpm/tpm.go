@@ -157,7 +157,7 @@ func (s *Step) ID() string        { return ID }
 func (s *Step) Title() string     { return "TPM2 LUKS auto-unlock" }
 func (s *Step) Destructive() bool { return false }
 func (s *Step) Description() string {
-	return "Configure systemd/sd-encrypt mkinitcpio hooks and TPM2 LUKS auto-unlock for the root volume (PCRs 7+12); verify or refresh a stale TPM2 token per boot while preserving the password keyslot."
+	return "Configure systemd/sd-encrypt mkinitcpio hooks and TPM2 LUKS auto-unlock for the root volume (PCRs 7+12); verify or refresh a stale TPM2 token while preserving the password keyslot."
 }
 
 type inspected struct {
@@ -345,12 +345,17 @@ func updatedCmdline(data []byte, uuid string) []byte {
 	return []byte(strings.Join(kept, " ") + "\n")
 }
 
+// stampOK reports whether a previously verified stamp matches the
+// configured LUKS UUID and PCR binding. The stamp is a one-time
+// verification record on this desktop: its boot_id is informational only
+// and is deliberately NOT required to match the current boot, so Plan
+// stays satisfied across reboots until the config or PCR binding changes
+// (a root run still re-tests the live token).
 func stampOK(st *inspected) bool {
 	if st.Stamp == nil {
 		return false
 	}
 	return st.Stamp.Verified &&
-		st.Stamp.BootID == st.BootID &&
 		st.Stamp.LuksUUID == st.UUID &&
 		st.Stamp.TPM2PCRs == st.cfg.pcrs()
 }
@@ -563,7 +568,7 @@ func actionNonRootVerify(in *inspected) engine.Action {
 	return engine.Action{
 		Kind:        "tpm2_verify",
 		Target:      in.Device,
-		Description: "verify the root LUKS TPM2 token as root, refresh it if missing/stale, and write the verification stamp for the current boot (may prompt for the LUKS passphrase)",
+		Description: "verify the root LUKS TPM2 token as root, refresh it if missing/stale, and write the verification stamp (may prompt for the LUKS passphrase)",
 	}
 }
 
@@ -571,7 +576,7 @@ func actionStatusStamp(in *inspected) engine.Action {
 	return engine.Action{
 		Kind:        "status_stamp",
 		Target:      in.StatusPath,
-		Description: "write the world-readable TPM verification status stamp for the current boot (no secrets)",
+		Description: "write the world-readable TPM verification status stamp (no secrets)",
 	}
 }
 
@@ -606,7 +611,7 @@ func nonRootPlan(in *inspected, env *engine.Env) engine.Plan {
 
 	plan := engine.Plan{
 		Status:       engine.StateSatisfied,
-		Summary:      "TPM2 LUKS auto-unlock is configured and verified for this boot",
+		Summary:      "TPM2 LUKS auto-unlock is configured and verified",
 		Changes:      changes,
 		RequiresRoot: len(changes) > 0,
 	}
@@ -618,7 +623,7 @@ func nonRootPlan(in *inspected, env *engine.Env) engine.Plan {
 		case cfgChanged:
 			plan.Summary = "configure TPM2 boot files, rebuild linux-omarchy (reboot required), and verify the TPM2 LUKS token (root required)"
 		case !stampOK(in):
-			plan.Summary = "verify the TPM2 LUKS token for the current boot and update the verification stamp (root required; may refresh a stale token and prompt for the LUKS passphrase)"
+			plan.Summary = "verify the TPM2 LUKS token and update the verification stamp (root required; may refresh a stale token and prompt for the LUKS passphrase)"
 		}
 		if !env.IsRoot {
 			plan.RootArgv = in.cfg.rootArgv()
@@ -644,7 +649,7 @@ func rootPlan(ctx context.Context, env *engine.Env, in *inspected) (engine.Plan,
 
 	plan := engine.Plan{
 		Status:       engine.StateSatisfied,
-		Summary:      "TPM2 LUKS auto-unlock is configured and verified for this boot",
+		Summary:      "TPM2 LUKS auto-unlock is configured and verified",
 		Changes:      changes,
 		RequiresRoot: len(changes) > 0,
 	}
@@ -882,7 +887,7 @@ func (s *Step) Apply(ctx context.Context, env *engine.Env, _ engine.Plan) (engin
 	case tokenRefreshed:
 		outcome.Message = "refreshed and verified the TPM2 LUKS token; status stamp updated"
 	default:
-		outcome.Message = "TPM2 LUKS token verified for the current boot; status stamp updated"
+		outcome.Message = "TPM2 LUKS token verified; status stamp updated"
 	}
 	return outcome, nil
 }
@@ -914,9 +919,9 @@ func (s *Step) Verify(ctx context.Context, env *engine.Env) (engine.VerifyResult
 	} else if !stampOK(in) {
 		cmd := engine.ShellJoin(append([]string{"sudo"}, in.cfg.rootArgv()...))
 		if in.Stamp == nil {
-			problems = append(problems, fmt.Sprintf("TPM verification status missing for current boot: %s (run: %s)", in.StatusPath, cmd))
+			problems = append(problems, fmt.Sprintf("TPM verification status missing: %s (run: %s)", in.StatusPath, cmd))
 		} else {
-			problems = append(problems, fmt.Sprintf("TPM verification status is stale for current boot (stamp boot_id %q, current %q); run: %s", in.Stamp.BootID, in.BootID, cmd))
+			problems = append(problems, fmt.Sprintf("TPM verification status does not match configured LUKS/PCRs (stamp uuid %q pcrs %q verified %v); run: %s", in.Stamp.LuksUUID, in.Stamp.TPM2PCRs, in.Stamp.Verified, cmd))
 		}
 	}
 

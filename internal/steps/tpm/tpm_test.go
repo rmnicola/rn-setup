@@ -496,7 +496,10 @@ func TestStaleBootReportsRootRequiredAndRefresh(t *testing.T) {
 		t.Fatalf("initial root apply: %v", err)
 	}
 
-	// Simulate a reboot with a now-stale token.
+	// Simulate a reboot with a now-stale token. Desktop decision: the
+	// stamp is a one-time verification record, not per-boot — non-root
+	// Plan/Verify accept the previous boot's stamp (matching UUID/PCRs)
+	// and only a root run re-tests the live token.
 	f.setBootID("boot-2")
 	f.runner.tokenWorks = false
 	beforeCalls := len(f.runner.allCalls())
@@ -506,38 +509,29 @@ func TestStaleBootReportsRootRequiredAndRefresh(t *testing.T) {
 	if err != nil {
 		t.Fatalf("non-root Plan after reboot: %v", err)
 	}
-	if plan.Status != engine.StatePending || !plan.RequiresRoot {
-		t.Fatalf("plan after reboot = %+v, want pending root", plan)
-	}
-	wantArgv := []string{"/usr/local/bin/rn-setup", "apply", "--only", "tpm", "--yes"}
-	if !reflect.DeepEqual(plan.RootArgv, wantArgv) {
-		t.Errorf("RootArgv = %v, want %v", plan.RootArgv, wantArgv)
-	}
-	if len(plan.Changes) != 1 || plan.Changes[0].Kind != "tpm2_verify" {
-		t.Errorf("changes = %+v, want tpm2_verify", plan.Changes)
+	if plan.Status != engine.StateSatisfied || len(plan.Changes) != 0 {
+		t.Fatalf("plan after reboot = %+v, want satisfied (stamp accepted across boots)", plan)
 	}
 	verify, err := step.Verify(context.Background(), nonRoot)
 	if err != nil {
 		t.Fatalf("non-root Verify: %v", err)
 	}
-	if verify.OK || !strings.Contains(strings.Join(verify.Problems, "\n"), "stale") {
-		t.Errorf("verify = %+v, want stale failure", verify)
-	}
-	if !strings.Contains(strings.Join(verify.Problems, "\n"), "sudo /usr/local/bin/rn-setup apply --only tpm --yes") {
-		t.Errorf("verify problems missing root command: %v", verify.Problems)
+	if !verify.OK {
+		t.Errorf("verify = %+v, want OK (stamp accepted across boots)", verify)
 	}
 	if len(f.runner.allCalls()) != beforeCalls {
-		t.Errorf("non-root stale plan/verify must not run external commands")
+		t.Errorf("non-root plan/verify must not run external commands")
 	}
 
-	// Root plan detects stale token and refreshes it.
+	// Root plan detects the stale token live and refreshes it; the
+	// still-valid stamp needs no rewrite action in the plan.
 	rootEnv := f.env(true)
 	plan, err = step.Plan(context.Background(), rootEnv)
 	if err != nil {
 		t.Fatalf("root Plan: %v", err)
 	}
-	if !containsKind(plan.Changes, "tpm2_refresh") || !containsKind(plan.Changes, "status_stamp") {
-		t.Errorf("root plan changes = %v, want tpm2_refresh + status_stamp", actionKinds(plan.Changes))
+	if !containsKind(plan.Changes, "tpm2_refresh") || containsKind(plan.Changes, "status_stamp") {
+		t.Errorf("root plan changes = %v, want tpm2_refresh only", actionKinds(plan.Changes))
 	}
 	if containsKind(plan.Changes, "boot_rebuild") || containsKind(plan.Changes, "mkinitcpio_dropin") {
 		t.Errorf("root plan should not rewrite config: %v", actionKinds(plan.Changes))
