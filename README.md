@@ -18,21 +18,23 @@ Implemented steps run in this order (hardware/devices first):
    LED controller (skips machines with no detected device).
 3. `keyboard` — install the CIDOO QK61 wired VIA/QMK udev rule and reload
    hidraw rules.
-4. `cleanup` — remove selected Omarchy preinstalled packages and desktop
+4. `hardware` — install the udev rules, the Bluetooth dongle firmware and the
+   keyd remap kept in the Dotfiles checkout, and enable keyd.
+5. `cleanup` — remove selected Omarchy preinstalled packages and desktop
    launchers.
-5. `links` — symlink every `links.manifest` entry of the Dotfiles checkout into
+6. `links` — symlink every `links.manifest` entry of the Dotfiles checkout into
    `$HOME`, backing up anything already there.
-6. `apps` — install the latest Superwhisper dictation, Firefox (and its
-   theme), rn-pad, Yapfast and ZapFast.
-7. `calendar` — add the `tmn73.calendar` shell plugin that the Dotfiles bar
+7. `apps` — install the latest Superwhisper dictation, Firefox (and its
+   theme), Kodi, Evolution, qBittorrent, rn-pad, Yapfast, ZapFast and Quill.
+8. `calendar` — add the `tmn73.calendar` shell plugin that the Dotfiles bar
    clock (`rnicola.clock`) is built on. Connecting Google is manual, with
    `rn-agenda-contas` from Dotfiles.
-8. `bitwarden` — manual step: prompt hidden on the TTY and store the
+9. `bitwarden` — manual step: prompt hidden on the TTY and store the
    Bitwarden master password in the session keyring (service `rn-pad`,
    item `bitwarden`) for the rn-pad `LB+RB+R3` chord. Agent/JSON and TUI
    runs return `manual_required` with the exact command instead of
    prompting; the secret is never printed, logged or kept by rn-setup.
-9. `aircon` — manual step: capture the LG ThinQ access token of the
+10. `aircon` — manual step: capture the LG ThinQ access token of the
    `rnicola.aircon` bar plugin in the browser. The helper comes from Dotfiles
    via `links`; the token stays in `$XDG_CONFIG_HOME/omarchy/aircon/token`
    (0600). Agent/JSON and TUI runs return `manual_required`.
@@ -47,10 +49,11 @@ internal/
   engine/                  step interface, Plan/Action/Result types, engine
   system/                  real OS env: $HOME, ExecRunner, euid
   steps/
-    steps.go               step registry: tpm, openrgb, keyboard, cleanup, links, apps, calendar, bitwarden, aircon
+    steps.go               step registry: tpm, openrgb, keyboard, hardware, cleanup, links, apps, calendar, bitwarden, aircon
     tpm/                   TPM2 LUKS auto-unlock step + tests
     openrgb/               OpenRGB LED off step + tests
     keyboard/              CIDOO QK61 VIA/QMK udev rule step + tests
+    hardware/              device files and keyd step + tests
     cleanup/               cleanup step + tests
     links/                 dotfiles symlink step + tests
     apps/                  applications step (releases, Firefox) + tests
@@ -421,7 +424,8 @@ Port of `setup/modules/apps.sh` from `rmnicola/Dotfiles`. Versions are never
 pinned.
 
 - **Packages** (root): the missing ones of `superwhisper-bin`, `firefox`,
-  `kodi-gles`, `kodi-addon-peripheral-joystick`, `evolution`,
+  `kodi-gles`, `kodi-addon-peripheral-joystick`, `evolution`, `qbittorrent`,
+  `steam-devices` (controller and uinput access for rn-pad),
   `python-icalendar` and `python-recurring-ical-events` are installed by one `pacman -S --noconfirm --needed -- <missing>` command, so there is a
   single authorization. Everything below runs as the normal user; a root run
   installs the packages and then asks to re-run as the user.

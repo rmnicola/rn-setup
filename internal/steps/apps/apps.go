@@ -37,6 +37,11 @@ const (
 	// events; without them the bar has a clock and no agenda.
 	ICalendarPackage = "python-icalendar"
 	RecurringPackage = "python-recurring-ical-events"
+	// ControllerPackage grants the user /dev/uinput and the game controllers,
+	// which rn-pad needs.
+	ControllerPackage = "steam-devices"
+	// TorrentPackage is the torrent client.
+	TorrentPackage = "qbittorrent"
 	// DictationRelative is Omarchy's dictation backend file, relative to $HOME.
 	DictationRelative = ".config/omarchy/defaults/dictation"
 	// MarkersRelative holds the <label>.version markers, relative to $HOME.
@@ -52,7 +57,7 @@ const (
 )
 
 // Packages are the pacman packages, installed under a single authorization.
-var Packages = []string{SuperwhisperPackage, FirefoxPackage, KodiPackage, KodiJoystickPackage, EvolutionPackage, ICalendarPackage, RecurringPackage}
+var Packages = []string{SuperwhisperPackage, FirefoxPackage, KodiPackage, KodiJoystickPackage, EvolutionPackage, ICalendarPackage, RecurringPackage, ControllerPackage, TorrentPackage}
 
 type releaseApp struct {
 	label   string
@@ -88,7 +93,7 @@ func (s *Step) ID() string        { return ID }
 func (s *Step) Title() string     { return "Install applications" }
 func (s *Step) Destructive() bool { return false }
 func (s *Step) Description() string {
-	return "Install the latest Superwhisper dictation, Firefox (with the system light/dark theme), rn-pad, Yapfast (Discord), ZapFast (WhatsApp), Kodi (Emby media center), Quill (Telegram) and Evolution (Google calendars for the bar)."
+	return "Install the latest Superwhisper dictation, Firefox (with the system light/dark theme), rn-pad, Yapfast (Discord), ZapFast (WhatsApp), Kodi (Emby media center), qBittorrent, Quill (Telegram) and Evolution (Google calendars for the bar)."
 }
 
 func installArgv(packages []string) []string {

@@ -10,6 +10,7 @@ import (
 	"github.com/rmnicola/rn-setup/internal/steps/bitwarden"
 	"github.com/rmnicola/rn-setup/internal/steps/calendar"
 	"github.com/rmnicola/rn-setup/internal/steps/cleanup"
+	"github.com/rmnicola/rn-setup/internal/steps/hardware"
 	"github.com/rmnicola/rn-setup/internal/steps/keyboard"
 	"github.com/rmnicola/rn-setup/internal/steps/links"
 	"github.com/rmnicola/rn-setup/internal/steps/openrgb"
@@ -26,6 +27,7 @@ func All() []engine.Step {
 		tpm.New(),
 		openrgb.New(),
 		keyboard.New(),
+		hardware.New(),
 		cleanup.New(),
 		links.New(),
 		apps.New(),

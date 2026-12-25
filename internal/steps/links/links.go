@@ -59,6 +59,9 @@ func (c Config) dotfilesDir(env *engine.Env) (string, error) {
 	return resolved, nil
 }
 
+// DotfilesDir finds the default Dotfiles checkout for other steps.
+func DotfilesDir(env *engine.Env) (string, error) { return Config{}.dotfilesDir(env) }
+
 func (c Config) now() time.Time {
 	if c.Now != nil {
 		return c.Now()

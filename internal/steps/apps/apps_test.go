@@ -245,7 +245,7 @@ func newFixture(t *testing.T) *fixture {
 	}}
 	f.server = httptest.NewServer(f.github)
 	t.Cleanup(f.server.Close)
-	f.runner = &fakeRunner{t: t, home: home, installed: map[string]bool{SuperwhisperPackage: true, FirefoxPackage: true, KodiPackage: true, KodiJoystickPackage: true, EvolutionPackage: true, ICalendarPackage: true, RecurringPackage: true}}
+	f.runner = &fakeRunner{t: t, home: home, installed: map[string]bool{SuperwhisperPackage: true, FirefoxPackage: true, KodiPackage: true, KodiJoystickPackage: true, EvolutionPackage: true, ICalendarPackage: true, RecurringPackage: true, ControllerPackage: true, TorrentPackage: true}}
 	f.step = NewWithConfig(Config{HTTPClient: f.server.Client(), GitHubURL: f.server.URL, GitHubAPIURL: f.server.URL, QuillSiteURL: f.server.URL + "/data"})
 	f.env = &engine.Env{Home: home, Runner: f.runner}
 	writeFile(t, filepath.Join(home, DictationRelative), "superwhisper\n", 0o644)
@@ -347,7 +347,7 @@ func TestPlanAndVerifyAreReadOnly(t *testing.T) {
 	if len(f.github.requests) != requests {
 		t.Fatal("verify must not use the network")
 	}
-	if v.OK || len(v.Problems) != 13 {
+	if v.OK || len(v.Problems) != 15 {
 		t.Fatalf("verify = %+v", v)
 	}
 	if !reflect.DeepEqual(before, snapshot()) {
@@ -365,7 +365,7 @@ func TestPackagesShareOneAuthorizationThenFinishAsUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := f.plan()
-	want := []string{"pacman", "-S", "--noconfirm", "--needed", "--", SuperwhisperPackage, FirefoxPackage, KodiPackage, KodiJoystickPackage, EvolutionPackage, ICalendarPackage, RecurringPackage}
+	want := []string{"pacman", "-S", "--noconfirm", "--needed", "--", SuperwhisperPackage, FirefoxPackage, KodiPackage, KodiJoystickPackage, EvolutionPackage, ICalendarPackage, RecurringPackage, ControllerPackage, TorrentPackage}
 	if !p.RequiresRoot || !reflect.DeepEqual(p.RootArgv, want) {
 		t.Fatalf("plan = %+v", p)
 	}

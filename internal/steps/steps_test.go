@@ -14,7 +14,7 @@ func TestAllCanonicalOrderAndMetadata(t *testing.T) {
 			t.Errorf("step %s missing title/description", step.ID())
 		}
 	}
-	want := []string{"tpm", "openrgb", "keyboard", "cleanup", "links", "apps", "calendar", "bitwarden", "aircon"}
+	want := []string{"tpm", "openrgb", "keyboard", "hardware", "cleanup", "links", "apps", "calendar", "bitwarden", "aircon"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("step order = %v, want %v", got, want)
 	}
