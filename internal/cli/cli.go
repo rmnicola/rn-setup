@@ -63,15 +63,7 @@ func NewApp(version string, runTUI func(*engine.Engine) error) *App {
 }
 
 func defaultIsTTY() bool {
-	in, err := os.Stdin.Stat()
-	if err != nil {
-		return false
-	}
-	out, err := os.Stdout.Stat()
-	if err != nil {
-		return false
-	}
-	return in.Mode()&os.ModeCharDevice != 0 && out.Mode()&os.ModeCharDevice != 0
+	return system.IsTerminal(os.Stdin) && system.IsTerminal(os.Stdout)
 }
 
 type flags struct {
@@ -134,6 +126,9 @@ func (a *App) Run(args []string) int {
 	}
 }
 
+// errEmptyOnly keeps `--only "$unset"` from selecting every step.
+var errEmptyOnly = &usageError{msg: "--only needs at least one step id"}
+
 func parseFlags(args []string) (flags, error) {
 	var f flags
 	for i := 0; i < len(args); i++ {
@@ -156,9 +151,17 @@ func parseFlags(args []string) (flags, error) {
 				return f, &usageError{msg: "--only requires a step id (comma-separated)"}
 			}
 			i++
-			f.only = append(f.only, splitOnly(args[i])...)
+			ids := splitOnly(args[i])
+			if len(ids) == 0 {
+				return f, errEmptyOnly
+			}
+			f.only = append(f.only, ids...)
 		case strings.HasPrefix(arg, "--only="):
-			f.only = append(f.only, splitOnly(strings.TrimPrefix(arg, "--only="))...)
+			ids := splitOnly(strings.TrimPrefix(arg, "--only="))
+			if len(ids) == 0 {
+				return f, errEmptyOnly
+			}
+			f.only = append(f.only, ids...)
 		case strings.HasPrefix(arg, "-"):
 			return f, &usageError{msg: fmt.Sprintf("unknown flag %q", arg)}
 		default:
@@ -346,7 +349,7 @@ func (a *App) cmdSetup(cmd string, args []string) int {
 			for i, s := range selected {
 				ids[i] = s.ID()
 			}
-			cmdline := fmt.Sprintf("%s apply --only %s --yes", programName, strings.Join(ids, ","))
+			cmdline := engine.ShellJoin(eng.Env().ApplyArgv(strings.Join(ids, ",")))
 			if f.json {
 				cmdline += " --json"
 			}
@@ -496,7 +499,7 @@ func (a *App) fail(err error, jsonMode bool, code string, exitCode int, p *parti
 	if body.Available != nil {
 		fmt.Fprintf(a.Stderr, "available steps: %s\n", strings.Join(body.Available, ", "))
 	}
-	if p != nil && len(p.results) > 0 {
+	if p != nil && (len(p.results) > 1 || len(p.results) == 1 && p.results[0].Command == "") {
 		a.printApply(p.results, false)
 	}
 	return exitCode

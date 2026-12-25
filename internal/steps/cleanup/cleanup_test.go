@@ -283,8 +283,8 @@ func TestApplyRootRequiredReturnsStructuredErrorAndKeepsLaunchers(t *testing.T) 
 	if err == nil {
 		t.Fatal("expected RootRequiredError, got nil")
 	}
-	if len(results) != 0 {
-		t.Errorf("expected no completed results, got %+v", results)
+	if len(results) != 1 || results[0].Status != "root_required" || len(results[0].Applied) != 0 {
+		t.Errorf("results = %+v, want one root_required with nothing applied", results)
 	}
 	var rootErr *engine.RootRequiredError
 	if !errors.As(err, &rootErr) {

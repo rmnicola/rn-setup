@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -59,13 +58,6 @@ func (g *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case r.URL.Path == base+"latest":
 			http.Redirect(w, r, base+"tag/"+rel.tag, http.StatusFound)
 			return
-		case r.URL.Path == "/repos/"+repo+"/releases/tags/"+rel.tag:
-			assets := make([]asset, 0)
-			for name := range rel.assets {
-				assets = append(assets, asset{Name: name, URL: "http://" + r.Host + base + "download/" + rel.tag + "/" + name})
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"assets": assets})
-			return
 		case strings.HasPrefix(r.URL.Path, base+"download/"+rel.tag+"/"):
 			if content, ok := rel.assets[strings.TrimPrefix(r.URL.Path, base+"download/"+rel.tag+"/")]; ok {
 				_, _ = w.Write([]byte(content))
@@ -92,7 +84,8 @@ type fakeRunner struct {
 	installed  map[string]bool
 	enabled    bool
 	restartErr bool
-	binaryLink string // when set, the package binary is a link to this path
+	aurFails   bool
+	version    string // what `rn-pad --version` prints; empty when it cannot tell
 	calls      []string
 }
 
@@ -110,6 +103,19 @@ func (f *fakeRunner) Run(_ context.Context, name string, args ...string) (engine
 			f.installed[pkg] = true
 		}
 		return engine.CmdResult{}, nil
+	case strings.HasPrefix(call, "omarchy pkg aur add "):
+		if f.aurFails {
+			return engine.CmdResult{ExitCode: 1}, nil
+		}
+		for _, pkg := range args[3:] {
+			f.installed[pkg] = true
+		}
+		return engine.CmdResult{}, nil
+	case strings.HasSuffix(call, "/rn-pad --version"):
+		if f.version == "" {
+			return engine.CmdResult{ExitCode: 2, Stderr: "unexpected argument"}, nil
+		}
+		return engine.CmdResult{Stdout: "rn-pad " + f.version + "\n"}, nil
 	case strings.HasSuffix(call, "/quill --quit"):
 		return engine.CmdResult{}, nil
 	case name == "omarchy-themed-icons":
@@ -130,26 +136,6 @@ func (f *fakeRunner) Run(_ context.Context, name string, args ...string) (engine
 			return engine.CmdResult{ExitCode: 1, Stderr: "no bus"}, nil
 		}
 		return engine.CmdResult{}, nil
-	case name == "tar" && len(args) == 6 && args[0] == "-I" && args[1] == "zstd":
-		label := filepath.Base(filepath.Dir(args[3]))
-		content, err := os.ReadFile(args[3])
-		if err != nil {
-			return engine.CmdResult{}, err
-		}
-		bin := filepath.Join(args[5], "usr/bin", label)
-		if f.binaryLink != "" {
-			writeFile(f.t, filepath.Join(args[5], "usr/bin/other"), "x", 0o755)
-			return engine.CmdResult{}, os.Symlink(f.binaryLink, bin)
-		}
-		writeFile(f.t, bin, "bin:"+string(content), 0o755)
-		writeFile(f.t, filepath.Join(args[5], "usr/share/applications", label+".desktop"), "desktop", 0o644)
-		writeFile(f.t, filepath.Join(args[5], "usr/share/icons/hicolor", label+".png"), "icon", 0o644)
-		return engine.CmdResult{}, nil
-	case name == "cp":
-		if !strings.HasPrefix(args[len(args)-1], f.home) {
-			return engine.CmdResult{}, errors.New("cp outside the test home: " + call)
-		}
-		return engine.CmdResult{}, exec.Command(name, args...).Run()
 	case name == "tar" && len(args) == 4 && args[0] == "-xzf":
 		content, err := os.ReadFile(args[1])
 		if err != nil {
@@ -206,11 +192,6 @@ func readFile(t *testing.T, path string) string {
 	return string(data)
 }
 
-const (
-	yapPkg = "yapfast-0.5-1-x86_64.pkg.tar.zst"
-	zapPkg = "zapfast-0.22-1-x86_64.pkg.tar.zst"
-)
-
 type fixture struct {
 	t      *testing.T
 	home   string
@@ -231,22 +212,14 @@ func newFixture(t *testing.T) *fixture {
 		rnPadRepo: {tag: "v1", assets: map[string]string{
 			rnPadAsset: "rn-pad v1", rnPadAsset + ".sha256": sum("rn-pad v1") + "  " + rnPadAsset + "\n",
 		}},
-		"yapfast/yapfast": {tag: "v0.5", assets: map[string]string{
-			yapPkg: "yap", "SHA256SUMS.txt": sum("yap") + "  " + yapPkg + "\n",
-		}},
-		"crmne/zapfast": {tag: "v0.22", assets: map[string]string{
-			zapPkg: "zap", "zapfast-0.22-1-aarch64.pkg.tar.zst": "arm",
-			"packaging-checksums.txt": sum("other") + "  other.tar.xz\n",
-			"checksums.txt":           sum("zap") + " *" + zapPkg + "\n",
-		}},
 		quillRepo: {tag: "v2026.1.1", assets: map[string]string{
 			quillAsset: quillBundleContent,
 		}},
 	}}
 	f.server = httptest.NewServer(f.github)
 	t.Cleanup(f.server.Close)
-	f.runner = &fakeRunner{t: t, home: home, installed: map[string]bool{SuperwhisperPackage: true, FirefoxPackage: true, KodiPackage: true, KodiJoystickPackage: true, EvolutionPackage: true, ICalendarPackage: true, RecurringPackage: true, ControllerPackage: true, TorrentPackage: true}}
-	f.step = NewWithConfig(Config{HTTPClient: f.server.Client(), GitHubURL: f.server.URL, GitHubAPIURL: f.server.URL, QuillSiteURL: f.server.URL + "/data"})
+	f.runner = &fakeRunner{t: t, home: home, installed: map[string]bool{SuperwhisperPackage: true, FirefoxPackage: true, KodiPackage: true, KodiJoystickPackage: true, EvolutionPackage: true, ICalendarPackage: true, RecurringPackage: true, ControllerPackage: true, TorrentPackage: true, "yapfast-bin": true, "zapfast-bin": true}}
+	f.step = NewWithConfig(Config{HTTPClient: f.server.Client(), GitHubURL: f.server.URL, QuillSiteURL: f.server.URL + "/data"})
 	f.env = &engine.Env{Home: home, Runner: f.runner}
 	writeFile(t, filepath.Join(home, DictationRelative), "superwhisper\n", 0o644)
 	return f
@@ -291,12 +264,12 @@ func has(actions []engine.Action, kind, targetSuffix string) bool {
 
 func TestFullApplyThenIdempotent(t *testing.T) {
 	f := newFixture(t)
-	writeFile(t, filepath.Join(f.home, CacheRelative, "yapfast/old.pkg.tar.zst"), "stale", 0o644)
+	writeFile(t, filepath.Join(f.home, CacheRelative, "quill/old.tar.gz"), "stale", 0o644)
 	res := f.mustApply()
-	if res.Status != "applied" || len(res.Applied) != 4 || strings.Contains(res.Message, "warning") {
+	if res.Status != "applied" || len(res.Applied) != 2 || strings.Contains(res.Message, "warning") {
 		t.Fatalf("unexpected result: %+v", res)
 	}
-	if readFile(t, f.bin("rn-pad")) != "rn-pad v1" || readFile(t, f.bin("yapfast")) != "bin:yap" || readFile(t, f.bin("zapfast")) != "bin:zap" || readFile(t, f.bin("quill")) != "bin:"+quillBundleContent {
+	if readFile(t, f.bin("rn-pad")) != "rn-pad v1" || readFile(t, f.bin("quill")) != "bin:"+quillBundleContent {
 		t.Fatal("unexpected installed binaries")
 	}
 	if got := readFile(t, markerPath(f.env, "quill")); got != "v2026.1.1\n" {
@@ -305,19 +278,13 @@ func TestFullApplyThenIdempotent(t *testing.T) {
 	if f.runner.count("omarchy-themed-icons") != 1 {
 		t.Fatalf("themed icons must run once after quill install.sh, calls = %v", f.runner.calls)
 	}
-	for _, path := range []string{".local/share/applications/yapfast.desktop", ".local/share/icons/hicolor/zapfast.png"} {
-		readFile(t, filepath.Join(f.home, path))
-	}
-	if got := readFile(t, markerPath(f.env, "zapfast")); got != "v0.22\n" {
-		t.Fatalf("marker = %q", got)
-	}
-	left, _ := filepath.Glob(filepath.Join(f.home, CacheRelative, "yapfast/*"))
-	if len(left) != 1 || filepath.Base(left[0]) != yapPkg {
+	left, _ := filepath.Glob(filepath.Join(f.home, CacheRelative, "quill/*"))
+	if len(left) != 1 || filepath.Base(left[0]) != quillAsset {
 		t.Fatalf("cache = %v", left)
 	}
 
 	res = f.mustApply()
-	if res.Status != "satisfied" || f.github.downloads(yapPkg) != 1 || f.github.downloads(rnPadAsset) != 1 || f.github.downloads(quillAsset) != 1 {
+	if res.Status != "satisfied" || f.github.downloads(rnPadAsset) != 1 || f.github.downloads(quillAsset) != 1 {
 		t.Fatalf("second run = %+v, requests %v", res, f.github.requests)
 	}
 }
@@ -391,8 +358,9 @@ func TestPackagesShareOneAuthorizationThenFinishAsUser(t *testing.T) {
 	if p := f.plan(); p.RequiresRoot || len(p.RootArgv) != 0 {
 		t.Fatalf("plan after the root command = %+v", p)
 	}
+	f.env.Interactive = true
 	f.mustApply()
-	if f.runner.count("omarchy ") != 1 {
+	if f.runner.count("omarchy install") != 1 || f.runner.count("omarchy pkg aur add") != 1 {
 		t.Fatalf("calls = %v", f.runner.calls)
 	}
 }
@@ -453,6 +421,41 @@ func TestRnPadOutdatedIsReplacedAndRestarted(t *testing.T) {
 	}
 }
 
+func TestRnPadLocalBuildIsKeptUntilANewerRelease(t *testing.T) {
+	for _, tc := range []struct {
+		version, tag string
+		kept         bool
+	}{
+		{"1.2.0", "v1.2.0", true}, {"1.10.0", "v1.9.9", true},
+		{"1.2.0", "v1.3.0", false}, {"1.9.9", "v1.10.0", false}, {"", "v1.2.0", false}, {"odd", "v1.2.0", false},
+	} {
+		f := newFixture(t)
+		f.github.releases[rnPadRepo].tag = tc.tag
+		f.runner.version = tc.version
+		writeFile(t, f.bin("rn-pad"), "local build", 0o755)
+		p := f.plan()
+		if has(p.Changes, "release_install", "/rn-pad") == tc.kept || strings.Contains(p.Summary, "kept the local rn-pad") != tc.kept {
+			t.Fatalf("%+v: plan = %+v", tc, p)
+		}
+		f.mustApply()
+		if (readFile(t, f.bin("rn-pad")) == "local build") != tc.kept {
+			t.Fatalf("%+v: kept is wrong", tc)
+		}
+	}
+}
+
+func TestOneBrokenReleaseDoesNotHoldBackTheOthers(t *testing.T) {
+	f := newFixture(t)
+	delete(f.github.releases, rnPadRepo)
+	_, err := f.apply()
+	if err == nil || !strings.Contains(err.Error(), "rn-pad:") {
+		t.Fatalf("err = %v", err)
+	}
+	if !isExecutable(f.bin("quill")) {
+		t.Error("quill was not installed")
+	}
+}
+
 func TestRnPadRestartFailureIsAWarning(t *testing.T) {
 	f := newFixture(t)
 	f.addService()
@@ -483,61 +486,32 @@ func TestRnPadChecksumFailuresKeepInstalledBinary(t *testing.T) {
 	}
 }
 
-func TestReleaseChecksumPolicy(t *testing.T) {
-	for name, tc := range map[string]struct{ checksums, want string }{
-		"mismatch": {sum("tampered") + "  " + yapPkg, "sha256 mismatch"},
-		"no entry": {sum("yap") + "  other.zip", "has no entry for " + yapPkg},
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := newFixture(t)
-			f.github.releases["yapfast/yapfast"].assets["SHA256SUMS.txt"] = tc.checksums
-			_, err := f.apply()
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("apply error = %v", err)
-			}
-			if isExecutable(f.bin("yapfast")) || f.runner.count("tar ") != 0 {
-				t.Fatal("unverified package must not be extracted")
-			}
-			if _, err := os.Stat(markerPath(f.env, "yapfast")); !os.IsNotExist(err) {
-				t.Fatal("marker written after failure")
-			}
-		})
-	}
-	t.Run("not published", func(t *testing.T) {
-		f := newFixture(t)
-		delete(f.github.releases["yapfast/yapfast"].assets, "SHA256SUMS.txt")
-		res := f.mustApply()
-		if !strings.Contains(res.Message, "warning: yapfast v0.5 publishes no checksum file") {
-			t.Fatalf("message = %q", res.Message)
-		}
-	})
-}
-
-func TestReleaseMarkerDecidesUpdate(t *testing.T) {
+func TestAURPackagesNeedATerminalAndComeLast(t *testing.T) {
 	f := newFixture(t)
-	f.mustApply()
-	f.github.releases["yapfast/yapfast"].tag = "v0.6"
-	p := f.plan()
-	if len(p.Changes) != 1 || !strings.Contains(p.Changes[0].Description, "yapfast v0.6") {
-		t.Fatalf("new tag plan = %+v", p.Changes)
+	delete(f.runner.installed, "zapfast-bin")
+	if p := f.plan(); !has(p.Changes, "aur_install", "zapfast-bin") || has(p.Changes, "aur_install", "yapfast-bin") || p.RequiresRoot {
+		t.Fatalf("plan = %+v", p)
 	}
-	f.mustApply()
-	if err := os.Remove(f.bin("zapfast")); err != nil {
-		t.Fatal(err)
+	_, err := f.apply()
+	var manual *engine.ManualRequiredError
+	if !errors.As(err, &manual) || manual.Command() != "omarchy pkg aur add zapfast-bin" {
+		t.Fatalf("err = %v", err)
 	}
-	if p := f.plan(); len(p.Changes) != 1 || !has(p.Changes, "release_install", "zapfast") {
-		t.Fatalf("missing binary plan = %+v", p.Changes)
+	if f.runner.count("omarchy pkg") != 0 || !isExecutable(f.bin("rn-pad")) || !isExecutable(f.bin("quill")) {
+		t.Fatalf("the other applications must be installed without a prompt: %v", f.runner.calls)
 	}
-}
 
-func TestPackageBinaryLinkingToHostIsRejected(t *testing.T) {
-	f := newFixture(t)
-	f.runner.binaryLink = "/bin/sh"
-	if _, err := f.apply(); err == nil || !strings.Contains(err.Error(), "links outside the package") {
-		t.Fatalf("apply error = %v", err)
+	f.env.Interactive = true
+	f.runner.aurFails = true
+	if _, err := f.apply(); err == nil || !strings.Contains(err.Error(), "missing: zapfast-bin") {
+		t.Fatalf("err = %v", err)
 	}
-	if isExecutable(f.bin("yapfast")) {
-		t.Fatal("host file installed")
+	f.runner.aurFails = false
+	if res := f.mustApply(); !has(res.Applied, "aur_install", "zapfast-bin") {
+		t.Fatalf("applied = %+v", res.Applied)
+	}
+	if res := f.mustApply(); res.Status != "satisfied" {
+		t.Fatalf("second run = %+v", res)
 	}
 }
 
@@ -546,7 +520,7 @@ func TestOfflinePlanIsPendingAndApplyFails(t *testing.T) {
 	f.mustApply()
 	f.server.Close()
 	p := f.plan()
-	if len(p.Changes) != 4 || !strings.Contains(p.Changes[0].Description, "could not be determined") {
+	if len(p.Changes) != 2 || !strings.Contains(p.Changes[0].Description, "could not be determined") {
 		t.Fatalf("offline plan = %+v", p.Changes)
 	}
 	if _, err := f.apply(); err == nil || !strings.Contains(err.Error(), "look up latest release") {

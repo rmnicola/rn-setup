@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -189,18 +190,42 @@ func (e *Engine) ApplyStep(ctx context.Context, step Step, opts ApplyOptions) (A
 	return res, nil
 }
 
-// Apply runs ApplyStep for each selected step in order. On error it returns
-// results for steps that already completed.
+// blockedStatus tells a step that waits for a person (root or a manual command)
+// from one that failed.
+func blockedStatus(err error) (status, reason, command string) {
+	var root *RootRequiredError
+	if errors.As(err, &root) {
+		return "root_required", root.Reason, root.Command()
+	}
+	var manual *ManualRequiredError
+	if errors.As(err, &manual) {
+		return "manual_required", manual.Reason, manual.Command()
+	}
+	return "", "", ""
+}
+
+// Apply runs ApplyStep for each selected step in order. A step that waits for a
+// person does not hold back the others: it is reported in the results, and the
+// first such error is returned at the end. A failure stops the run, with the
+// results of the steps before it.
 func (e *Engine) Apply(ctx context.Context, steps []Step, opts ApplyOptions) ([]ApplyResult, error) {
 	results := make([]ApplyResult, 0, len(steps))
+	var blocked error
 	for _, s := range steps {
 		res, err := e.ApplyStep(ctx, s, opts)
 		if err != nil {
-			return results, err
+			status, reason, command := blockedStatus(err)
+			if status == "" {
+				return results, err
+			}
+			res.Status, res.Message, res.Command = status, reason, command
+			if blocked == nil {
+				blocked = err
+			}
 		}
 		results = append(results, res)
 	}
-	return results, nil
+	return results, blocked
 }
 
 // Verify checks all selected steps read-only.

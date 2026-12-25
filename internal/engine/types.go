@@ -56,11 +56,12 @@ type ApplyOutcome struct {
 type ApplyResult struct {
 	StepID       string        `json:"step_id"`
 	Title        string        `json:"title"`
-	Status       string        `json:"status"` // applied | satisfied | dry_run
+	Status       string        `json:"status"` // applied | satisfied | dry_run | root_required | manual_required
 	DryRun       bool          `json:"dry_run"`
 	Destructive  bool          `json:"destructive"`
 	RequiresRoot bool          `json:"requires_root"`
 	RootCommand  string        `json:"root_command,omitempty"`
+	Command      string        `json:"command,omitempty"` // what to run by hand when root_required or manual_required
 	Changes      []Action      `json:"changes"`
 	Applied      []Action      `json:"applied,omitempty"`
 	Message      string        `json:"message,omitempty"`
@@ -126,8 +127,19 @@ type Env struct {
 	// the human CLI only: never in --json/agent mode and never by the TUI,
 	// so automated runs can never block on (or leak through) a prompt.
 	Interactive bool
+	// Exe is how to call this program from a shell; empty means "rn-setup".
+	Exe string
 	// Logf receives human-readable progress logs. It may be nil.
 	Logf func(format string, args ...any)
+}
+
+// ApplyArgv is the command that applies one step by hand.
+func (e *Env) ApplyArgv(stepID string) []string {
+	exe := e.Exe
+	if exe == "" {
+		exe = "rn-setup"
+	}
+	return []string{exe, "apply", "--only", stepID, "--yes"}
 }
 
 // Log emits a progress log if a logger is configured.
@@ -156,6 +168,21 @@ type CmdResult struct {
 // Runner abstracts external command execution so steps are testable.
 type Runner interface {
 	Run(ctx context.Context, name string, args ...string) (CmdResult, error)
+}
+
+// InteractiveRunner is a Runner that can hand the terminal to a command.
+type InteractiveRunner interface {
+	RunInteractive(ctx context.Context, name string, args ...string) (CmdResult, error)
+}
+
+// RunInteractive runs a command that talks to the user. Runner.Run captures the
+// output, which would hide a question and look like a hang. Call it only when
+// env.Interactive is set. The result carries no output.
+func RunInteractive(ctx context.Context, env *Env, name string, args ...string) (CmdResult, error) {
+	if r, ok := env.Runner.(InteractiveRunner); ok {
+		return r.RunInteractive(ctx, name, args...)
+	}
+	return env.Runner.Run(ctx, name, args...)
 }
 
 // RootRequiredError is returned when a step needs root but the process is not

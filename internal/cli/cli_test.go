@@ -541,3 +541,13 @@ func TestHelpCommand(t *testing.T) {
 		t.Errorf("help: code=%d out=%q", code, out)
 	}
 }
+
+func TestEmptyOnlyNeverSelectsEverything(t *testing.T) {
+	for _, args := range [][]string{{"--only", ""}, {"--only="}, {"--only", ","}} {
+		te := newTestEnv(t, true, []string{"cliamp"}, "ChatGPT.desktop")
+		code, _, _ := te.run(append([]string{"apply", "--yes"}, args...)...)
+		if code != ExitUsage || len(te.runner.RnsCalls()) != 0 || !fileExists(filepath.Join(te.apps, "ChatGPT.desktop")) {
+			t.Errorf("%v: exit = %d, calls = %v", args, code, te.runner.RnsCalls())
+		}
+	}
+}

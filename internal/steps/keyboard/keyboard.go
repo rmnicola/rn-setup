@@ -69,7 +69,7 @@ func (s *Step) ID() string        { return ID }
 func (s *Step) Title() string     { return "CIDOO QK61 keyboard VIA permissions" }
 func (s *Step) Destructive() bool { return false }
 func (s *Step) Description() string {
-	return "Install the udev rule granting uaccess to the wired CIDOO QK61 keyboard's VIA/QMK raw HID interface (060-cidoo-qk61.rules), then reload rules and trigger hidraw."
+	return "Install the udev rule granting uaccess to the wired CIDOO QK61 keyboard's VIA/QMK raw HID interface (60-cidoo-qk61.rules), then reload rules and trigger hidraw."
 }
 
 func normalizeRule(s string) string {

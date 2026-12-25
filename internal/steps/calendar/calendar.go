@@ -95,5 +95,5 @@ func (s *Step) Verify(_ context.Context, env *engine.Env) (engine.VerifyResult, 
 	if installed(env) {
 		return engine.VerifyResult{StepID: ID, OK: true}, nil
 	}
-	return engine.VerifyResult{StepID: ID, Problems: []string{PluginID + " missing, so the bar has no clock; run: rn-setup apply --only " + ID}}, nil
+	return engine.VerifyResult{StepID: ID, Problems: []string{PluginID + " missing, so the bar has no clock; run: " + engine.ShellJoin(env.ApplyArgv(ID))}}, nil
 }

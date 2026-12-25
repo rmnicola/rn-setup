@@ -15,6 +15,8 @@ import (
 	"github.com/rmnicola/rn-setup/internal/engine"
 )
 
+const testUUID = "00000000-0000-0000-0000-000000000000"
+
 type call struct {
 	name string
 	args []string
@@ -61,7 +63,7 @@ func (f *fakeRunner) Run(_ context.Context, name string, args ...string) (engine
 		}
 		pcrs := f.pcrs
 		if len(pcrs) == 0 {
-			pcrs = []int{7, 12}
+			pcrs = []int{7}
 		}
 		switch f.metadataMode {
 		case "none":
@@ -92,7 +94,7 @@ func (f *fakeRunner) Run(_ context.Context, name string, args ...string) (engine
 		if f.enrollEffective {
 			f.tokenWorks = true
 			f.metadataMode = "ok"
-			f.pcrs = []int{7, 12}
+			f.pcrs = []int{7}
 		}
 		return engine.CmdResult{ExitCode: 0}, nil
 
@@ -147,10 +149,10 @@ func newFixture(t *testing.T) *fixture {
 		proc:  filepath.Join(root, "proc"),
 		dev:   filepath.Join(root, "dev"),
 		state: filepath.Join(root, "var", "lib", "rn-setup"),
-		uuid:  DefaultUUID,
+		uuid:  testUUID,
 		runner: &fakeRunner{
 			metadataMode: "none",
-			pcrs:         []int{7, 12},
+			pcrs:         []int{7},
 		},
 	}
 	f.cfg = Config{
@@ -219,6 +221,8 @@ func (f *fixture) env(root bool) *engine.Env {
 		Home:   f.t.TempDir(),
 		Runner: f.runner,
 		IsRoot: root,
+		// A person at a terminal can answer systemd-cryptenroll.
+		Interactive: root,
 	}
 }
 
@@ -374,7 +378,7 @@ func TestRootApplyConfiguresRebuildsEnrollsVerifiesAndStamps(t *testing.T) {
 		t.Errorf("omarchy rebuild calls = %+v", rebuildCalls)
 	}
 	enrollCalls := f.runner.callsFor("systemd-cryptenroll")
-	wantEnroll := []string{"--wipe-slot=tpm2", "--tpm2-device=auto", "--tpm2-pcrs=7+12", device}
+	wantEnroll := []string{"--wipe-slot=tpm2", "--tpm2-device=auto", "--tpm2-pcrs=7", device}
 	if len(enrollCalls) != 1 || !reflect.DeepEqual(enrollCalls[0].args, wantEnroll) {
 		t.Errorf("systemd-cryptenroll calls = %+v, want args %v", enrollCalls, wantEnroll)
 	}
@@ -469,7 +473,7 @@ func TestRootExistingConfigWorkingTokenOnlyWritesStamp(t *testing.T) {
 		t.Errorf("valid config must not be backed up/rewritten: %v", err)
 	}
 	st := f.readStatus()
-	if !st.Verified || st.BootID != "boot-1" || st.LuksUUID != DefaultUUID || st.RebootRequired {
+	if !st.Verified || st.BootID != "boot-1" || st.LuksUUID != testUUID || st.RebootRequired {
 		t.Errorf("status = %+v", st)
 	}
 	verify, err := step.Verify(context.Background(), f.env(false))
@@ -608,7 +612,7 @@ func TestWrongPCRBindingAndStaleTokenRefresh(t *testing.T) {
 	f := newFixture(t)
 	f.writeValidConfigMinimal()
 	f.runner.metadataMode = "wrongpcrs"
-	f.runner.pcrs = []int{7, 9}
+	f.runner.pcrs = []int{7, 12}
 	f.runner.tokenWorks = true
 	step := stepFor(f)
 	env := f.env(true)
@@ -788,55 +792,113 @@ func TestDryRunNonRootReadOnly(t *testing.T) {
 	}
 }
 
-func TestDetectRootUUID(t *testing.T) {
-	cases := []struct {
-		name     string
-		cmdline  string
-		fallback string
-		want     string
-	}{
-		{"rd.luks.name", "quiet rd.luks.name=abcd-1234=root root=/dev/mapper/root", "fallback", "abcd-1234"},
-		{"rd.luks.uuid", "rd.luks.uuid=beef-5678", "fallback", "beef-5678"},
-		{"cryptdevice UUID", "cryptdevice=UUID=dead-beef:root:allow-discards", "fallback", "dead-beef"},
-		{"fallback on PARTUUID", "cryptdevice=PARTUUID=a6d906cc:root:allow-discards", "00000000-0000-0000-0000-000000000000", "00000000-0000-0000-0000-000000000000"},
-		{"fallback empty", "", "fallback", "fallback"},
+// addDisk creates a partition node with its by-uuid and by-partuuid links.
+func (f *fixture) addDisk(node, uuid, partuuid string) {
+	f.t.Helper()
+	for _, dir := range []string{"by-uuid", "by-partuuid"} {
+		if err := os.MkdirAll(filepath.Join(f.dev, "disk", dir), 0o755); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(f.dev, node), nil, 0o644); err != nil {
+		f.t.Fatal(err)
+	}
+	for _, link := range []string{"by-uuid/" + uuid, "by-partuuid/" + partuuid} {
+		if err := os.Symlink("../../"+node, filepath.Join(f.dev, "disk", link)); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+}
+
+func TestRootUUID(t *testing.T) {
+	f := newFixture(t)
+	f.addDisk("sda1", "boot-uuid", "part-boot")
+	f.addDisk("sda2", "luks-new-machine", "part-root")
+	cases := []struct{ name, cmdline, want, wantErr string }{
+		{"rd.luks.name", "quiet rd.luks.name=abc=root root=/dev/mapper/root", "abc", ""},
+		{"other volume", "rd.luks.name=data=home cryptdevice=UUID=dead:root", "dead", ""},
+		{"rd.luks.uuid", "rd.luks.uuid=luks-abc", "abc", ""},
+		{"fresh Omarchy", "cryptdevice=PARTUUID=part-root:root:allow-discards,no-read-workqueue root=/dev/mapper/root", "luks-new-machine", ""},
+		{"device path", "cryptdevice=/dev/sda2:root", "luks-new-machine", ""},
+		{"rd.luks.name wins", "cryptdevice=PARTUUID=missing:root rd.luks.name=abc=root", "abc", ""},
+		{"unknown partition", "cryptdevice=PARTUUID=missing:root", "", "find the LUKS UUID"},
+		{"not encrypted", "root=/dev/sda2 rw", "", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := detectRootUUID([]byte(tc.cmdline), tc.fallback); got != tc.want {
-				t.Errorf("detectRootUUID(%q) = %q, want %q", tc.cmdline, got, tc.want)
+			got, err := f.cfg.rootUUID([]byte(tc.cmdline))
+			if got != tc.want || (err != nil) != (tc.wantErr != "") {
+				t.Fatalf("rootUUID = %q, %v; want %q, error %q", got, err, tc.want, tc.wantErr)
+			}
+			if err != nil && !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("error = %v", err)
 			}
 		})
 	}
 }
 
-func TestFallbackUUIDUsedWhenRuntimeCmdlineMissing(t *testing.T) {
+// Another machine must never get this desktop's disk in its boot config.
+func TestFreshMachineUsesItsOwnDisk(t *testing.T) {
 	f := newFixture(t)
-	if err := os.Remove(filepath.Join(f.proc, "cmdline")); err != nil {
+	f.addDisk("sda2", "luks-new-machine", "part-root")
+	line := "cryptdevice=PARTUUID=part-root:root root=/dev/mapper/root"
+	f.setRuntimeCmdline(line)
+	f.writeKernelCmdline(line + "\n")
+	f.runner.enrollEffective = true
+	if _, err := stepFor(f).Apply(context.Background(), f.env(true), engine.Plan{}); err != nil {
 		t.Fatal(err)
 	}
-	f.cfg.FallbackUUID = DefaultUUID
-	step := NewWithConfig(f.cfg)
-	plan, err := step.Plan(context.Background(), f.env(false))
+	data, err := os.ReadFile(f.cfg.cmdlinePath())
 	if err != nil {
-		t.Fatalf("Plan: %v", err)
+		t.Fatal(err)
 	}
-	device := filepath.Join(f.dev, "disk", "by-uuid", DefaultUUID)
-	found := false
-	for _, a := range plan.Changes {
-		if a.Target == device {
-			found = true
+	if !strings.Contains(string(data), "rd.luks.name=luks-new-machine=root") || strings.Contains(string(data), testUUID) {
+		t.Fatalf("cmdline = %s", data)
+	}
+}
+
+func TestUnidentifiedOrUnencryptedDiskIsLeftAlone(t *testing.T) {
+	for _, tc := range []struct {
+		cmdline string
+		wantErr bool
+	}{{"cryptdevice=PARTUUID=missing:root", true}, {"root=/dev/sda2 rw", false}} {
+		f := newFixture(t)
+		f.setRuntimeCmdline(tc.cmdline)
+		step, env := stepFor(f), f.env(true)
+		plan, err := step.Plan(context.Background(), env)
+		if (err != nil) != tc.wantErr || len(plan.Changes) != 0 {
+			t.Fatalf("%s: plan = %+v, %v", tc.cmdline, plan, err)
+		}
+		if _, err := step.Apply(context.Background(), env, plan); (err != nil) != tc.wantErr {
+			t.Fatalf("%s: apply = %v", tc.cmdline, err)
+		}
+		if v, err := step.Verify(context.Background(), env); (err != nil) != tc.wantErr || v.OK == tc.wantErr {
+			t.Fatalf("%s: verify = %+v, %v", tc.cmdline, v, err)
+		}
+		if _, err := os.Stat(f.etc); !os.IsNotExist(err) || len(f.runner.allCalls()) != 0 {
+			t.Fatalf("%s: something was touched: %v", tc.cmdline, f.runner.allCalls())
 		}
 	}
-	if !found {
-		t.Errorf("changes = %+v, expected target %s", plan.Changes, device)
+}
+
+func TestPassphraseNeedsATerminalBeforeAnyChange(t *testing.T) {
+	f := newFixture(t)
+	env := f.env(true)
+	env.Interactive = false
+	_, err := stepFor(f).Apply(context.Background(), env, engine.Plan{})
+	var manual *engine.ManualRequiredError
+	if !errors.As(err, &manual) || manual.Command() != "sudo /usr/local/bin/rn-setup apply --only tpm --yes" {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := os.Stat(f.etc); !os.IsNotExist(err) || f.runner.enrollCalls+f.runner.rebuildCalls != 0 {
+		t.Fatal("changed something before asking for a terminal")
 	}
 }
 
 func TestParseTPMTokenPCRs(t *testing.T) {
-	md := `{"tokens":{"0":{"type":"systemd-tpm2","keyslots":["1"],"tpm2-pcrs":[7,12]}}}`
+	md := `{"tokens":{"0":{"type":"systemd-tpm2","keyslots":["1"],"tpm2-pcrs":[7]}}}`
 	pcrs, found, err := parseTPMTokenPCRs(md, DefaultPCRs)
-	if err != nil || !found || !reflect.DeepEqual(pcrs, []int{7, 12}) {
+	if err != nil || !found || !reflect.DeepEqual(pcrs, []int{7}) {
 		t.Fatalf("parse = pcrs=%v found=%v err=%v", pcrs, found, err)
 	}
 	_, found, err = parseTPMTokenPCRs(`{"tokens":{"0":{"type":"systemd-fido2"}}}`, DefaultPCRs)

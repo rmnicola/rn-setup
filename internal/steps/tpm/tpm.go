@@ -20,11 +20,9 @@ import (
 // ID is the stable step identifier used with --only.
 const ID = "tpm"
 
-// Defaults for the desktop machine. Config overrides are injectable for tests
-// and future machines.
+// Defaults. Config overrides are injectable for tests.
 const (
-	DefaultUUID         = "00000000-0000-0000-0000-000000000000"
-	DefaultPCRs         = "7+12"
+	DefaultPCRs         = "7"
 	DefaultKernel       = "linux-omarchy"
 	DropInHooks         = "HOOKS=(base systemd plymouth autodetect microcode modconf kms keyboard sd-vconsole block sd-encrypt filesystems fsck)"
 	DropInContent       = "# Managed by rn-setup: desktop TPM2 disk unlock.\n# systemd initramfs + sd-encrypt supports the LUKS2 systemd-tpm2 token.\n" + DropInHooks + "\n"
@@ -40,7 +38,6 @@ type Config struct {
 	DevDir        string // default /dev
 	StateDir      string // default /var/lib/rn-setup
 	SelfExe       string // default resolved current executable
-	FallbackUUID  string // default DefaultUUID
 	KernelPackage string // default DefaultKernel
 	PCRs          string // default DefaultPCRs
 }
@@ -81,13 +78,6 @@ func (c Config) selfExe() string {
 		return exe
 	}
 	return "/proc/self/exe"
-}
-
-func (c Config) fallbackUUID() string {
-	if c.FallbackUUID != "" {
-		return c.FallbackUUID
-	}
-	return DefaultUUID
 }
 
 func (c Config) kernelPackage() string {
@@ -157,7 +147,7 @@ func (s *Step) ID() string        { return ID }
 func (s *Step) Title() string     { return "TPM2 LUKS auto-unlock" }
 func (s *Step) Destructive() bool { return false }
 func (s *Step) Description() string {
-	return "Configure systemd/sd-encrypt mkinitcpio hooks and TPM2 LUKS auto-unlock for the root volume (PCRs 7+12); verify or refresh a stale TPM2 token while preserving the password keyslot."
+	return "Configure systemd/sd-encrypt mkinitcpio hooks and TPM2 LUKS auto-unlock for the root volume (PCR 7); verify or refresh a stale TPM2 token while preserving the password keyslot."
 }
 
 type inspected struct {
@@ -219,7 +209,12 @@ func (s *Step) inspectBase() (*inspected, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading %s: %w", cfg.runtimeCmdlinePath(), err)
 	}
-	in.UUID = detectRootUUID(cmdlineData, cfg.fallbackUUID())
+	if in.UUID, err = cfg.rootUUID(cmdlineData); err != nil {
+		return nil, err
+	}
+	if in.UUID == "" {
+		return in, nil
+	}
 	in.Device = cfg.devicePath(in.UUID)
 
 	dropInData, dropInExists, err := readMaybe(in.DropInPath)
@@ -251,31 +246,71 @@ func (s *Step) inspectBase() (*inspected, error) {
 	return in, nil
 }
 
-// detectRootUUID extracts the root LUKS UUID from the kernel cmdline. It
-// supports rd.luks.name=<UUID>=root, rd.luks.uuid=<UUID>, and
-// cryptdevice=UUID=<UUID>:..., falling back to the known default.
-func detectRootUUID(cmdline []byte, fallback string) string {
-	for _, tok := range strings.Fields(string(cmdline)) {
-		switch {
-		case strings.HasPrefix(tok, "rd.luks.name="):
-			rest := strings.TrimPrefix(tok, "rd.luks.name=")
-			parts := strings.SplitN(rest, "=", 2)
-			if len(parts) == 2 && parts[1] == "root" && parts[0] != "" {
-				return parts[0]
-			}
-		case strings.HasPrefix(tok, "rd.luks.uuid="):
-			rest := strings.TrimPrefix(tok, "rd.luks.uuid=")
-			if rest != "" {
-				return rest
-			}
-		case strings.HasPrefix(tok, "cryptdevice=UUID="):
-			rest := strings.TrimPrefix(tok, "cryptdevice=UUID=")
-			if i := strings.Index(rest, ":"); i > 0 {
-				return rest[:i]
+const notEncrypted = "the root disk is not encrypted; nothing to do"
+
+// rootUUID finds the root LUKS UUID in the kernel cmdline. It returns "" when
+// the root is not encrypted, and an error when it is but the disk cannot be
+// identified: writing another disk's UUID would leave the machine unbootable.
+func (c Config) rootUUID(cmdline []byte) (string, error) {
+	tokens := strings.Fields(string(cmdline))
+	for _, tok := range tokens {
+		if rest, ok := strings.CutPrefix(tok, "rd.luks.name="); ok {
+			if uuid, name, _ := strings.Cut(rest, "="); name == "root" && uuid != "" {
+				return uuid, nil
 			}
 		}
+		if rest, ok := strings.CutPrefix(tok, "rd.luks.uuid="); ok && rest != "" {
+			return strings.TrimPrefix(rest, "luks-"), nil
+		}
 	}
-	return fallback
+	for _, tok := range tokens {
+		rest, ok := strings.CutPrefix(tok, "cryptdevice=")
+		if !ok {
+			continue
+		}
+		device, _, _ := strings.Cut(rest, ":")
+		if uuid, ok := strings.CutPrefix(device, "UUID="); ok && uuid != "" {
+			return uuid, nil
+		}
+		uuid, err := c.uuidOfDevice(device)
+		if err != nil {
+			return "", fmt.Errorf("find the LUKS UUID of the root disk (%s): %w", tok, err)
+		}
+		return uuid, nil
+	}
+	return "", nil
+}
+
+// uuidOfDevice finds the /dev/disk/by-uuid name of a cryptdevice= value, such as
+// the PARTUUID=... that a fresh Omarchy uses.
+func (c Config) uuidOfDevice(device string) (string, error) {
+	var path string
+	if id, ok := strings.CutPrefix(device, "PARTUUID="); ok {
+		path = filepath.Join(c.devDir(), "disk", "by-partuuid", strings.ToLower(id))
+	} else if id, ok := strings.CutPrefix(device, "PARTLABEL="); ok {
+		path = filepath.Join(c.devDir(), "disk", "by-partlabel", id)
+	} else if id, ok := strings.CutPrefix(device, "LABEL="); ok {
+		path = filepath.Join(c.devDir(), "disk", "by-label", id)
+	} else if rest, ok := strings.CutPrefix(device, "/dev/"); ok {
+		path = filepath.Join(c.devDir(), rest)
+	} else {
+		return "", fmt.Errorf("unknown device format %q", device)
+	}
+	want, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(c.devDir(), "disk", "by-uuid")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	for _, e := range entries {
+		if got, err := filepath.EvalSymlinks(filepath.Join(dir, e.Name())); err == nil && got == want {
+			return e.Name(), nil
+		}
+	}
+	return "", fmt.Errorf("no entry of %s points to %s", dir, want)
 }
 
 func dropInHasHooks(data []byte) bool {
@@ -680,6 +715,9 @@ func (s *Step) Plan(ctx context.Context, env *engine.Env) (engine.Plan, error) {
 	if err != nil {
 		return engine.Plan{}, err
 	}
+	if in.UUID == "" {
+		return engine.Plan{Status: engine.StateSatisfied, Summary: notEncrypted, Changes: []engine.Action{}}, nil
+	}
 	if !env.IsRoot {
 		return nonRootPlan(in, env), nil
 	}
@@ -759,6 +797,9 @@ func (s *Step) Apply(ctx context.Context, env *engine.Env, _ engine.Plan) (engin
 	if err != nil {
 		return engine.ApplyOutcome{}, err
 	}
+	if in.UUID == "" {
+		return engine.ApplyOutcome{Message: notEncrypted}, nil
+	}
 
 	if !env.IsRoot {
 		p := nonRootPlan(in, env)
@@ -780,6 +821,14 @@ func (s *Step) Apply(ctx context.Context, env *engine.Env, _ engine.Plan) (engin
 	}
 	if !cfgChanged && ts.OK && stampOK(in) {
 		return engine.ApplyOutcome{Message: "already satisfied; nothing to do"}, nil
+	}
+
+	if !ts.OK && !env.Interactive {
+		return engine.ApplyOutcome{}, &engine.ManualRequiredError{
+			StepID: ID,
+			Reason: ts.Reason + "; replacing the token asks for the disk passphrase",
+			Argv:   append([]string{"sudo"}, in.cfg.rootArgv()...),
+		}
 	}
 
 	outcome := engine.ApplyOutcome{}
@@ -834,7 +883,7 @@ func (s *Step) Apply(ctx context.Context, env *engine.Env, _ engine.Plan) (engin
 	if !ts.OK {
 		env.Log("TPM2 token needs attention: %s", ts.Reason)
 		env.Log("refreshing the TPM2 token with systemd-cryptenroll (this prompts for your current LUKS passphrase on the TTY)")
-		enroll, err := env.Runner.Run(ctx,
+		enroll, err := engine.RunInteractive(ctx, env,
 			"systemd-cryptenroll",
 			"--wipe-slot=tpm2",
 			"--tpm2-device=auto",
@@ -899,6 +948,9 @@ func (s *Step) Verify(ctx context.Context, env *engine.Env) (engine.VerifyResult
 	in, err := s.inspectBase()
 	if err != nil {
 		return engine.VerifyResult{}, err
+	}
+	if in.UUID == "" {
+		return engine.VerifyResult{StepID: ID, OK: true}, nil
 	}
 	problems := make([]string, 0)
 	if !in.DropInOK {

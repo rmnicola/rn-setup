@@ -12,7 +12,7 @@ has one shared, testable step engine and two frontends:
 
 Implemented steps run in this order (hardware/devices first):
 
-1. `tpm` — desktop TPM2 LUKS auto-unlock (PCRs 7+12), idempotent,
+1. `tpm` — desktop TPM2 LUKS auto-unlock (PCR 7), idempotent,
    refreshing a stale/missing TPM2 token while preserving the password keyslot.
 2. `openrgb` — ensure `openrgb` is installed and turn off the motherboard Aura
    LED controller (skips machines with no detected device).
@@ -162,7 +162,7 @@ Flags:
 | Flag | Meaning |
 | --- | --- |
 | `--json` | One valid JSON document on stdout; progress logs are suppressed (stderr only for non-JSON errors). |
-| `--only <step[,step]>` | Restrict to IDs; comma-separated and/or repeated. Unknown IDs -> `unknown_step` (exit 2). |
+| `--only <step[,step]>` | Restrict to IDs; comma-separated and/or repeated. Unknown IDs -> `unknown_step`, an empty value -> `invalid_usage` (exit 2). |
 | `--dry-run` | For `apply`: report exactly what would change without modifying anything; never requires root. |
 | `--yes`, `-y` | Required for non-dry-run destructive `apply` in the CLI (otherwise `confirmation_required`). |
 | `-h`, `--help` | Help text. |
@@ -213,7 +213,7 @@ Success outputs:
   `requires_root`, and when root is needed `root_argv` +
   `root_command` (e.g. `sudo pacman -Rns --noconfirm -- cliamp ...`).
 - `apply`: `{"ok":true,"dry_run":bool,"results":[ApplyResult...]}`. Each result
-  has `step_id`, `title`, `status` (`applied`, `satisfied`, `dry_run`),
+  has `step_id`, `title`, `status` (`applied`, `satisfied`, `dry_run`, `root_required`, `manual_required`),
   `dry_run`, `destructive`, `requires_root`, `root_command?`, `changes`,
   `applied?`, `message?`, `verify?` (`{step_id,ok,problems?}`).
 - `verify`: `{"ok":bool,"results":[{"step_id","ok","problems?"}]}`. `ok` is
@@ -237,8 +237,10 @@ Error outputs (stdout in `--json` mode, stderr in human mode):
 }
 ```
 
-If earlier steps completed before an `apply` error, `results` contains their
-partial results. Error codes:
+A step that waits for a person (`root_required` or `manual_required`) does not
+hold back the others: `apply` runs the rest, lists each waiting step in `results`
+with its `command`, and exits with the error of the first one. Any other error
+stops the run, and `results` holds the steps before it. Error codes:
 
 | Code | Exit | Meaning |
 | --- | --- | --- |
@@ -266,9 +268,11 @@ partial results. Error codes:
 
 ## Implemented step: `tpm` (TPM2 LUKS auto-unlock)
 
-Desktop step for the root LUKS2 volume (`00000000-0000-0000-0000-000000000000`
-by default; detected from `/proc/cmdline` `rd.luks.name=<UUID>=root`, also
-`rd.luks.uuid=` / `cryptdevice=UUID=...`, with the known UUID as fallback).
+Desktop step for the root LUKS2 volume, found from `/proc/cmdline`:
+`rd.luks.name=<UUID>=root`, `rd.luks.uuid=`, or `cryptdevice=` (`UUID=`,
+`PARTUUID=` as in a fresh Omarchy, `PARTLABEL=`, `LABEL=` or a `/dev` path).
+There is no default UUID: an encrypted root that cannot be identified is an
+error, and a machine without one has nothing to do.
 `Destructive` is false: refreshing replaces only the TPM2 token/keyslot.
 
 - **Boot config** (root writes, backups to `*.rn-setup.bak` only when changing
@@ -285,13 +289,16 @@ by default; detected from `/proc/cmdline` `rd.luks.name=<UUID>=root`, also
     reports that a reboot is required.
 - **TPM token** (root only): reads LUKS2 token metadata with
   `cryptsetup luksDump --dump-json-metadata <device>` and checks for a
-  `systemd-tpm2` token bound to PCRs `7+12`, then tests it with
+  `systemd-tpm2` token bound to PCR `7`, then tests it with
   `cryptsetup open --test-passphrase --token-only <device>` (non-interactive,
   no passphrase prompt). If missing, stale or bound to the wrong PCRs, root
   Apply runs the interactive refresh
-  `systemd-cryptenroll --wipe-slot=tpm2 --tpm2-device=auto --tpm2-pcrs=7+12 <device>`,
+  `systemd-cryptenroll --wipe-slot=tpm2 --tpm2-device=auto --tpm2-pcrs=7 <device>`,
   which prompts for the existing LUKS passphrase on the TTY and preserves
-  password keyslots. PCR 9 (kernel/initrd measurements) is deliberately
+  password keyslots. Without a terminal (or with `--json`) it returns
+  `manual_required` before changing anything. PCR 12 (kernel command line) is
+  left out too: its `initrd=` path carries a hash that changes on every
+  kernel or initramfs update. PCR 9 (kernel/initrd measurements) is deliberately
   not bound on this desktop (sole physical access to the machine; Secure
   Boot still authenticates the kernel), so kernel updates and initramfs
   rebuilds do not invalidate the token. `--unlock` and plaintext
@@ -312,14 +319,14 @@ by default; detected from `/proc/cmdline` `rd.luks.name=<UUID>=root`, also
   itself). The stamp is a one-time verification record: its `boot_id` is
   informational and is **not** required to match the current boot, so
   Plan stays satisfied across reboots (desktop decision). After Omarchy
-  updates that change PCR 7/12 measurements, the password fallback still
+  updates that change the PCR 7 measurement, the password fallback still
   boots, and re-running `rn-setup` as root detects the stale token,
   refreshes it, verifies it and rewrites the stamp.
 - **Verify**: root verifies boot config plus live token metadata and
   `--test-passphrase`; non-root verifies boot config plus a verified stamp
   matching the configured LUKS UUID and PCR binding (any boot). A refresh failure never writes
   the stamp. Injectable paths/config live in `tpm.Config` (`EtcDir`,
-  `ProcDir`, `DevDir`, `StateDir`, `SelfExe`, `FallbackUUID`, `KernelPackage`,
+  `ProcDir`, `DevDir`, `StateDir`, `SelfExe`, `KernelPackage`,
   `PCRs`).
 
 ## Implemented step: `openrgb`
@@ -438,14 +445,15 @@ pinned.
   `default-theme@mozilla.org` in the default profile's `user.js`. Skipped, with
   a note, until Firefox has created a profile.
 - **rn-pad**: compares `~/.local/bin/rn-pad` with the sha256 published in the
-  latest `rmnicola/rn-pad` release and replaces it only when they differ. If
+  latest `rmnicola/rn-pad` release and replaces it only when they differ. A local
+  build whose `rn-pad --version` is not older than the release is kept, and the
+  plan says so. If
   `~/.config/systemd/user/rn-pad.service` exists it is enabled, and restarted
   only when the binary changed.
-- **Yapfast and ZapFast**: extracted from the latest Arch package release into
-  `~/.local`. Skipped when `~/.local/state/rn-setup/apps/<app>.version` matches
-  the latest tag and the binary is executable. When the release publishes
-  checksum files the package must be listed and match; when it publishes none,
-  the install proceeds with a warning in the result message.
+- **Yapfast and ZapFast**: `yapfast-bin` and `zapfast-bin` from the AUR, with
+  `omarchy pkg aur add`, which updates them along with the system. It runs as the
+  user and asks for the sudo password, so it comes last and, without a terminal,
+  returns `manual_required` with the command.
 - **Network**: Plan reads release metadata only. If that lookup fails, the app
   is reported as pending with the reason, so planning works offline, and Apply
   fails. Verify is local only and does not report outdated versions.

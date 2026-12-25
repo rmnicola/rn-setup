@@ -106,10 +106,6 @@ func (s *Step) storeAction() engine.Action {
 	}
 }
 
-func (s *Step) manualArgv() []string {
-	return []string{"rn-setup", "apply", "--only", ID, "--yes"}
-}
-
 // lookup reports whether the secret item currently resolves. The looked-up
 // value itself is discarded immediately and never logged or returned.
 func (s *Step) lookup(ctx context.Context, env *engine.Env) bool {
@@ -165,7 +161,7 @@ func (s *Step) Apply(ctx context.Context, env *engine.Env, _ engine.Plan) (engin
 		return engine.ApplyOutcome{}, &engine.ManualRequiredError{
 			StepID: ID,
 			Reason: "the Bitwarden master password must be typed by a human at a hidden prompt; agent, piped and TUI runs never prompt for secrets",
-			Argv:   s.manualArgv(),
+			Argv:   env.ApplyArgv(ID),
 		}
 	}
 	prompt := s.promptFn
@@ -221,7 +217,7 @@ func (s *Step) Verify(ctx context.Context, env *engine.Env) (engine.VerifyResult
 		OK:     false,
 		Problems: []string{fmt.Sprintf(
 			"Bitwarden master password not found in the session keyring (%s); run in a terminal: %s",
-			s.target(), engine.ShellJoin(s.manualArgv()))},
+			s.target(), engine.ShellJoin(env.ApplyArgv(ID)))},
 	}, nil
 }
 

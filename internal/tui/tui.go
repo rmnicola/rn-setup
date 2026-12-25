@@ -430,6 +430,12 @@ func (m *model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.rootErr = nil
 			m.rootMsg = ""
 			m.screen = screenPlan
+			// The steps that did not need root have already run: show them.
+			if len(m.results) > 0 {
+				m.scroll = 0
+				m.screen = screenResults
+				return m, m.fetchStatus()
+			}
 		case "q":
 			return m, tea.Quit
 		}
@@ -703,7 +709,7 @@ func (m *model) rootConfirmView() string {
 		b.WriteString("so sudo can ask for your password interactively:\n\n")
 		b.WriteString("  " + codeStyle.Render(m.rootErr.Command()) + "\n\n")
 		b.WriteString(mutedStyle.Render("No pkexec or background escalation is used. After the command finishes,\n"))
-		b.WriteString(mutedStyle.Render("rn-setup resumes and removes the remaining non-root changes.") + "\n")
+		b.WriteString(mutedStyle.Render("rn-setup resumes and applies what is left.") + "\n")
 	} else {
 		b.WriteString(mutedStyle.Render("No root command is available.") + "\n")
 	}
@@ -751,9 +757,15 @@ func (m *model) resultsView() string {
 			status = "dry-run"
 			style = warnStyle
 		}
+		if r.Command != "" {
+			style = warnStyle
+		}
 		lines = append(lines, style.Render(r.StepID+" ["+status+"]")+" "+r.Title)
 		if r.Message != "" {
 			lines = append(lines, "  "+r.Message)
+		}
+		if r.Command != "" {
+			lines = append(lines, "  Run: "+codeStyle.Render(r.Command))
 		}
 		if r.Status == "dry_run" && len(r.Changes) > 0 {
 			lines = append(lines, "  Would change:")

@@ -136,6 +136,9 @@ func (a *App) printApply(results []engine.ApplyResult, dryRun bool) {
 		if r.Message != "" {
 			fmt.Fprintf(a.Stdout, "  %s\n", r.Message)
 		}
+		if r.Command != "" {
+			fmt.Fprintf(a.Stdout, "  run: %s\n", r.Command)
+		}
 		switch {
 		case dryRun:
 			if len(r.Changes) == 0 {

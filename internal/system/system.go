@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/rmnicola/rn-setup/internal/engine"
 )
 
@@ -38,6 +40,46 @@ func (ExecRunner) Run(ctx context.Context, name string, args ...string) (engine.
 	return res, err
 }
 
+// RunInteractive runs a command that asks the user something: it gets the real
+// terminal. Captured output would hide the question and look like a hang.
+func (ExecRunner) RunInteractive(ctx context.Context, name string, args ...string) (engine.CmdResult, error) {
+	if !IsTerminal(os.Stdin) {
+		return engine.CmdResult{}, errors.New("a terminal is needed to run " + name)
+	}
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	err := cmd.Run()
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return engine.CmdResult{ExitCode: exitErr.ExitCode()}, nil
+	}
+	return engine.CmdResult{}, err
+}
+
+// IsTerminal reports whether f is a real terminal. /dev/null is a character
+// device too, so the file mode is not enough.
+func IsTerminal(f *os.File) bool {
+	_, err := unix.IoctlGetTermios(int(f.Fd()), unix.TCGETS)
+	return err == nil
+}
+
+// exeName is "rn-setup" when that name reaches this very binary through PATH,
+// and the full path otherwise, so the commands shown to the user always work.
+func exeName() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	if found, err := exec.LookPath("rn-setup"); err == nil {
+		a, errA := os.Stat(found)
+		b, errB := os.Stat(exe)
+		if errA == nil && errB == nil && os.SameFile(a, b) {
+			return "rn-setup"
+		}
+	}
+	return exe
+}
+
 // Home resolves the bounded machine home from $HOME, falling back to
 // os.UserHomeDir only when $HOME is unset.
 func Home() (string, error) {
@@ -58,5 +100,6 @@ func NewEnv() (*engine.Env, error) {
 		ApplicationsDir: os.Getenv("OMARCHY_SETUP_APPLICATIONS_DIR"),
 		Runner:          ExecRunner{},
 		IsRoot:          os.Geteuid() == 0,
+		Exe:             exeName(),
 	}, nil
 }

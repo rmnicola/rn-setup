@@ -65,8 +65,8 @@ func saveAction(env *engine.Env) engine.Action {
 	}
 }
 
-func manualArgv() []string {
-	return []string{"rn-setup", "apply", "--only", ID, "--yes"}
+func linksCommand(env *engine.Env) string {
+	return engine.ShellJoin(env.ApplyArgv("links"))
 }
 
 // Plan looks only at the saved file, so it works offline.
@@ -94,16 +94,16 @@ func (s *Step) Apply(ctx context.Context, env *engine.Env, _ engine.Plan) (engin
 		return engine.ApplyOutcome{}, &engine.ManualRequiredError{
 			StepID: ID,
 			Reason: "creating the LG token needs a human in the browser; agent, piped and TUI runs never open it",
-			Argv:   manualArgv(),
+			Argv:   env.ApplyArgv(ID),
 		}
 	}
 	if _, err := os.Stat(helperPath(env)); err != nil {
-		return engine.ApplyOutcome{}, fmt.Errorf("helper %s not found; run first: rn-setup apply --only links", helperPath(env))
+		return engine.ApplyOutcome{}, fmt.Errorf("helper %s not found; run first: %s", helperPath(env), linksCommand(env))
 	}
 	env.Log("opening the LG ThinQ token page in the browser")
 	ctx, cancel := context.WithTimeout(ctx, captureTimeout)
 	defer cancel()
-	res, err := env.Runner.Run(ctx, helperPath(env), "--timeout", "600")
+	res, err := engine.RunInteractive(ctx, env, helperPath(env), "--timeout", "600")
 	if err != nil {
 		return engine.ApplyOutcome{}, fmt.Errorf("rn-aircon-token: %w", err)
 	}
@@ -120,7 +120,7 @@ func (s *Step) Apply(ctx context.Context, env *engine.Env, _ engine.Plan) (engin
 // offline is not a problem of the setup.
 func (s *Step) Verify(ctx context.Context, env *engine.Env) (engine.VerifyResult, error) {
 	var problems []string
-	retry := engine.ShellJoin(manualArgv())
+	retry := engine.ShellJoin(env.ApplyArgv(ID))
 	info, err := os.Stat(tokenPath(env))
 	if err != nil {
 		problems = append(problems, "LG ThinQ access token missing; run in a terminal: "+retry)
@@ -133,7 +133,7 @@ func (s *Step) Verify(ctx context.Context, env *engine.Env) (engine.VerifyResult
 	defer cancel()
 	res, err := env.Runner.Run(ctx, helperPath(env), "--check-only")
 	if err != nil {
-		problems = append(problems, "rn-aircon-token could not run; run: rn-setup apply --only links")
+		problems = append(problems, "rn-aircon-token could not run; run: "+linksCommand(env))
 	} else if res.ExitCode != 0 && !strings.Contains(res.Stderr, "(network:") {
 		problems = append(problems, fmt.Sprintf("LG no longer accepts the token; delete %s and run in a terminal: %s", tokenPath(env), retry))
 	}

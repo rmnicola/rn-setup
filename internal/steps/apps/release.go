@@ -4,12 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -24,11 +22,6 @@ const (
 	maxMetadataSize = 8 << 20
 )
 
-type asset struct {
-	Name string `json:"name"`
-	URL  string `json:"browser_download_url"`
-}
-
 func (c Config) client() *http.Client {
 	if c.HTTPClient != nil {
 		return c.HTTPClient
@@ -41,13 +34,6 @@ func (c Config) gitHubURL() string {
 		return c.GitHubURL
 	}
 	return "https://github.com"
-}
-
-func (c Config) gitHubAPIURL() string {
-	if c.GitHubAPIURL != "" {
-		return c.GitHubAPIURL
-	}
-	return "https://api.github.com"
 }
 
 func (c Config) assetURL(repo, tag, name string) string {
@@ -112,62 +98,6 @@ func (c Config) fetchMetadata(ctx context.Context, rawURL string) ([]byte, error
 		return nil, fmt.Errorf("GET %s: %w", rawURL, err)
 	}
 	return data, nil
-}
-
-func (c Config) releaseAssets(ctx context.Context, repo, tag string) ([]asset, error) {
-	data, err := c.fetchMetadata(ctx, fmt.Sprintf("%s/repos/%s/releases/tags/%s", c.gitHubAPIURL(), repo, url.PathEscape(tag)))
-	if err != nil {
-		return nil, fmt.Errorf("list assets of %s %s: %w", repo, tag, err)
-	}
-	var release struct {
-		Assets []asset `json:"assets"`
-	}
-	if err := json.Unmarshal(data, &release); err != nil {
-		return nil, fmt.Errorf("parse release %s %s: %w", repo, tag, err)
-	}
-	return release.Assets, nil
-}
-
-func selectAsset(assets []asset, pattern string) (asset, error) {
-	for _, a := range assets {
-		if ok, _ := path.Match(pattern, a.Name); ok {
-			return a, nil
-		}
-	}
-	return asset{}, fmt.Errorf("no release asset matches %s", pattern)
-}
-
-func isChecksumAsset(name string) bool {
-	return strings.Contains(name, "SHA256SUMS") || strings.HasSuffix(name, "checksums.txt")
-}
-
-// verifyPublished checks sum against every checksum file of the release. It
-// returns false when the release publishes none; a published file without an
-// entry for name is an error.
-func (c Config) verifyPublished(ctx context.Context, assets []asset, name, sum string) (bool, error) {
-	published, found := false, false
-	for _, a := range assets {
-		if !isChecksumAsset(a.Name) {
-			continue
-		}
-		published = true
-		data, err := c.fetchMetadata(ctx, a.URL)
-		if err != nil {
-			return false, fmt.Errorf("download checksums: %w", err)
-		}
-		expected, ok := findChecksum(string(data), name)
-		if !ok {
-			continue
-		}
-		found = true
-		if err := compareChecksum(name, sum, expected); err != nil {
-			return false, err
-		}
-	}
-	if published && !found {
-		return false, fmt.Errorf("release publishes checksums but has no entry for %s", name)
-	}
-	return published, nil
 }
 
 func isSHA256(s string) bool {

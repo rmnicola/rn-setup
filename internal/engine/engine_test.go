@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -42,6 +43,7 @@ type stubStep struct {
 	plan        Plan
 	verify      VerifyResult
 	applied     bool
+	applyErr    error
 }
 
 func (s *stubStep) ID() string          { return s.id }
@@ -52,6 +54,9 @@ func (s *stubStep) Plan(context.Context, *Env) (Plan, error) {
 	return s.plan, nil
 }
 func (s *stubStep) Apply(context.Context, *Env, Plan) (ApplyOutcome, error) {
+	if s.applyErr != nil {
+		return ApplyOutcome{}, s.applyErr
+	}
 	s.applied = true
 	s.plan.Changes = nil
 	return ApplyOutcome{Applied: []Action{{Kind: "test", Target: "x", Description: "test action"}}}, nil
@@ -135,5 +140,33 @@ func TestEngineVerifyFailure(t *testing.T) {
 	}
 	if len(results) != 0 {
 		t.Errorf("results = %+v, want none", results)
+	}
+}
+
+func TestApplyGoesOnPastStepsThatWaitForAPerson(t *testing.T) {
+	change := Plan{Changes: []Action{{Kind: "k"}}}
+	rootPlan := change
+	rootPlan.RequiresRoot, rootPlan.RootArgv = true, []string{"true"}
+	ok := VerifyResult{OK: true}
+	root := &stubStep{id: "root", plan: rootPlan}
+	manual := &stubStep{id: "manual", plan: change, applyErr: &ManualRequiredError{StepID: "manual", Argv: []string{"do", "it"}}}
+	normal := &stubStep{id: "normal", plan: change, verify: ok}
+	broken := &stubStep{id: "broken", plan: change, applyErr: errors.New("boom")}
+	after := &stubStep{id: "after", plan: change, verify: ok}
+
+	eng := New(&Env{Home: t.TempDir()}, root, manual, normal)
+	results, err := eng.Apply(context.Background(), eng.Steps(), ApplyOptions{})
+	var rootErr *RootRequiredError
+	if !errors.As(err, &rootErr) || !normal.applied || len(results) != 3 {
+		t.Fatalf("results = %+v, err = %v", results, err)
+	}
+	if results[0].Status != "root_required" || results[0].Command != "sudo true" ||
+		results[1].Status != "manual_required" || results[1].Command != "do it" || results[2].Status != "applied" {
+		t.Fatalf("results = %+v", results)
+	}
+
+	eng = New(&Env{Home: t.TempDir()}, root, broken, after)
+	if _, err := eng.Apply(context.Background(), eng.Steps(), ApplyOptions{}); err == nil || err.Error() != "boom" || after.applied {
+		t.Fatalf("a failure must stop the run: %v, after = %v", err, after.applied)
 	}
 }

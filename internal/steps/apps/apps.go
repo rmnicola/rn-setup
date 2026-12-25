@@ -2,9 +2,6 @@
 // Firefox and its theme, rn-pad, Yapfast (Discord), ZapFast (WhatsApp),
 // Kodi (Emby media center) and Quill (Telegram).
 // Versions are never pinned: every install takes the latest one available.
-//
-// Behavior mirrors setup/modules/apps.sh in rmnicola/Dotfiles. Yapfast is
-// provisional until the official Rust Discord client is generally available.
 package apps
 
 import (
@@ -15,7 +12,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/rmnicola/rn-setup/internal/engine"
 )
@@ -59,22 +58,15 @@ const (
 // Packages are the pacman packages, installed under a single authorization.
 var Packages = []string{SuperwhisperPackage, FirefoxPackage, KodiPackage, KodiJoystickPackage, EvolutionPackage, ICalendarPackage, RecurringPackage, ControllerPackage, TorrentPackage}
 
-type releaseApp struct {
-	label   string
-	repo    string
-	pattern string
-}
-
-var releaseApps = []releaseApp{
-	{label: "yapfast", repo: "yapfast/yapfast", pattern: "*x86_64.pkg.tar.zst"},
-	{label: "zapfast", repo: "crmne/zapfast", pattern: "zapfast-*-x86_64.pkg.tar.zst"},
-}
+// AURPackages are built and installed by Omarchy's AUR helper, which runs as the
+// user and asks for the sudo password itself: Yapfast (Discord) and ZapFast
+// (WhatsApp).
+var AURPackages = []string{"yapfast-bin", "zapfast-bin"}
 
 // Config contains injectable HTTP dependencies for tests.
 type Config struct {
 	HTTPClient   *http.Client // default http.DefaultClient
 	GitHubURL    string       // default https://github.com
-	GitHubAPIURL string       // default https://api.github.com
 	QuillSiteURL string       // default https://shinycake.github.io/quill/data
 }
 
@@ -143,9 +135,9 @@ func run(ctx context.Context, env *engine.Env, argv ...string) error {
 	return nil
 }
 
-func missingPackages(ctx context.Context, env *engine.Env) ([]string, error) {
-	missing := make([]string, 0, len(Packages))
-	for _, pkg := range Packages {
+func missingPackages(ctx context.Context, env *engine.Env, packages []string) ([]string, error) {
+	missing := make([]string, 0, len(packages))
+	for _, pkg := range packages {
 		res, err := env.Runner.Run(ctx, "pacman", "-Q", pkg)
 		if err != nil {
 			return nil, fmt.Errorf("checking package %s with pacman: %w", pkg, err)
@@ -189,6 +181,7 @@ type rnPadState struct {
 	pending     bool
 	hasService  bool
 	needsEnable bool
+	localBuild  string // version of a local build that the release would not improve
 }
 
 func (s *Step) inspectRnPad(ctx context.Context, env *engine.Env) (rnPadState, error) {
@@ -210,7 +203,38 @@ func (s *Step) inspectRnPad(ctx context.Context, env *engine.Env) (rnPadState, e
 		return st, err
 	}
 	st.pending = actual != st.expected
+	if st.pending {
+		if version := rnPadVersion(ctx, env); version != "" && !olderVersion(version, st.tag) {
+			st.pending, st.localBuild = false, version
+		}
+	}
 	return st, nil
+}
+
+// rnPadVersion asks the installed binary for its version. It returns "" when the
+// binary cannot tell, as with releases up to v1.2.0.
+func rnPadVersion(ctx context.Context, env *engine.Env) string {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	res, err := env.Runner.Run(ctx, binPath(env, rnPadLabel), "--version")
+	fields := strings.Fields(res.Stdout)
+	if err != nil || res.ExitCode != 0 || len(fields) != 2 || fields[0] != rnPadLabel {
+		return ""
+	}
+	return fields[1]
+}
+
+// olderVersion compares x.y.z versions. One that cannot be read counts as older,
+// so that the release replaces it.
+func olderVersion(version, tag string) bool {
+	var a, b [3]int
+	if _, err := fmt.Sscanf(version, "%d.%d.%d", &a[0], &a[1], &a[2]); err != nil {
+		return true
+	}
+	if _, err := fmt.Sscanf(strings.TrimPrefix(tag, "v"), "%d.%d.%d", &b[0], &b[1], &b[2]); err != nil {
+		return true
+	}
+	return slices.Compare(a[:], b[:]) < 0
 }
 
 func (s *Step) latestRnPad(ctx context.Context) (tag, expected string, err error) {
@@ -228,27 +252,16 @@ func (s *Step) latestRnPad(ctx context.Context) (tag, expected string, err error
 	return tag, expected, nil
 }
 
-type releaseState struct {
-	releaseApp
-	tag       string
-	lookupErr error
-	installed bool
-	pending   bool
-}
-
-func (s *Step) inspectRelease(ctx context.Context, env *engine.Env, app releaseApp) (releaseState, error) {
-	st := releaseState{releaseApp: app, installed: isExecutable(binPath(env, app.label))}
-	marker, err := readTrimmed(markerPath(env, app.label))
-	if err != nil {
-		return st, fmt.Errorf("read %s version marker: %w", app.label, err)
-	}
-	st.tag, st.lookupErr = s.cfg.latestTag(ctx, app.repo)
-	st.pending = st.lookupErr != nil || !st.installed || marker != st.tag
-	return st, nil
-}
-
 func packageAction(pkg string) engine.Action {
 	return engine.Action{Kind: "package_install", Target: pkg, Description: "install package " + pkg}
+}
+
+func aurArgv(packages []string) []string {
+	return append([]string{"omarchy", "pkg", "aur", "add"}, packages...)
+}
+
+func aurAction(pkg string) engine.Action {
+	return engine.Action{Kind: "aur_install", Target: pkg, Description: "install " + pkg + " from the AUR (asks for the sudo password in the terminal)"}
 }
 
 func dictationArgv() []string {
@@ -306,7 +319,7 @@ func (st rnPadState) actions(env *engine.Env) []engine.Action {
 // mutating. A failed release lookup is reported as a pending change instead of
 // an error, so planning still works offline.
 func (s *Step) Plan(ctx context.Context, env *engine.Env) (engine.Plan, error) {
-	missing, err := missingPackages(ctx, env)
+	missing, err := missingPackages(ctx, env, Packages)
 	if err != nil {
 		return engine.Plan{}, err
 	}
@@ -314,7 +327,7 @@ func (s *Step) Plan(ctx context.Context, env *engine.Env) (engine.Plan, error) {
 	for _, pkg := range missing {
 		changes = append(changes, packageAction(pkg))
 	}
-	userChanges, theme, err := s.planUser(ctx, env)
+	userChanges, theme, note, err := s.planUser(ctx, env)
 	if err != nil {
 		return engine.Plan{}, err
 	}
@@ -330,58 +343,62 @@ func (s *Step) Plan(ctx context.Context, env *engine.Env) (engine.Plan, error) {
 		plan.RootArgv = installArgv(missing)
 		plan.Summary += "; root is needed to install " + strings.Join(missing, ", ")
 	}
+	plan.Summary += note
 	if theme.path == "" {
 		plan.Summary += "; Firefox theme skipped until Firefox creates a profile"
 	}
 	return plan, nil
 }
 
-// planUser lists the pending changes that never need root.
-func (s *Step) planUser(ctx context.Context, env *engine.Env) ([]engine.Action, themeState, error) {
+// planUser lists the pending changes that never need root, and a note for the
+// plan summary.
+func (s *Step) planUser(ctx context.Context, env *engine.Env) ([]engine.Action, themeState, string, error) {
 	changes := make([]engine.Action, 0)
 	selected, err := dictationSelected(env)
 	if err != nil {
-		return nil, themeState{}, err
+		return nil, themeState{}, "", err
 	}
 	if !selected {
 		changes = append(changes, dictationAction())
 	}
 	theme, err := inspectTheme(env.Home)
 	if err != nil {
-		return nil, theme, err
+		return nil, theme, "", err
 	}
 	if theme.pending {
 		changes = append(changes, themeAction(theme.path))
 	}
 	rnPad, err := s.inspectRnPad(ctx, env)
 	if err != nil {
-		return nil, theme, err
+		return nil, theme, "", err
 	}
 	changes = append(changes, rnPad.actions(env)...)
-	for _, app := range releaseApps {
-		st, err := s.inspectRelease(ctx, env, app)
-		if err != nil {
-			return nil, theme, err
-		}
-		if st.pending {
-			changes = append(changes, releaseAction(binPath(env, st.label), st.label, st.tag, st.installed, st.lookupErr))
-		}
+	note := ""
+	if rnPad.localBuild != "" {
+		note = fmt.Sprintf("; kept the local rn-pad %s build (latest release: %s)", rnPad.localBuild, rnPad.tag)
 	}
 	quill, err := s.inspectQuill(ctx, env)
 	if err != nil {
-		return nil, theme, err
+		return nil, theme, "", err
 	}
 	if quill.pending {
 		changes = append(changes, releaseAction(binPath(env, quillLabel), quillLabel, quill.tag, quill.installed, quill.lookupErr))
 	}
-	return changes, theme, nil
+	aur, err := missingPackages(ctx, env, AURPackages)
+	if err != nil {
+		return nil, theme, "", err
+	}
+	for _, pkg := range aur {
+		changes = append(changes, aurAction(pkg))
+	}
+	return changes, theme, note, nil
 }
 
 // Apply installs missing packages (root only), then performs the per-user
 // work. The per-user work is refused as root because it targets the user's
 // $HOME and systemd user manager.
 func (s *Step) Apply(ctx context.Context, env *engine.Env, _ engine.Plan) (engine.ApplyOutcome, error) {
-	missing, err := missingPackages(ctx, env)
+	missing, err := missingPackages(ctx, env, Packages)
 	if err != nil {
 		return engine.ApplyOutcome{}, err
 	}
@@ -398,7 +415,7 @@ func (s *Step) Apply(ctx context.Context, env *engine.Env, _ engine.Plan) (engin
 		if err := run(ctx, env, argv...); err != nil {
 			return outcome, err
 		}
-		still, err := missingPackages(ctx, env)
+		still, err := missingPackages(ctx, env, Packages)
 		if err != nil {
 			return outcome, err
 		}
@@ -411,7 +428,7 @@ func (s *Step) Apply(ctx context.Context, env *engine.Env, _ engine.Plan) (engin
 	}
 
 	if env.IsRoot {
-		remaining, _, err := s.planUser(ctx, env)
+		remaining, _, _, err := s.planUser(ctx, env)
 		if err != nil {
 			return outcome, err
 		}
@@ -449,22 +466,26 @@ func (s *Step) Apply(ctx context.Context, env *engine.Env, _ engine.Plan) (engin
 		outcome.Applied = append(outcome.Applied, themeAction(theme.path))
 	}
 
+	// One unreachable release must not hold back the other applications.
+	var failures []error
 	applied, err = s.applyRnPad(ctx, env, warn)
 	outcome.Applied = append(outcome.Applied, applied...)
 	if err != nil {
-		return outcome, fmt.Errorf("rn-pad: %w", err)
-	}
-	for _, app := range releaseApps {
-		applied, err := s.applyRelease(ctx, env, app, warn)
-		outcome.Applied = append(outcome.Applied, applied...)
-		if err != nil {
-			return outcome, fmt.Errorf("%s: %w", app.label, err)
-		}
+		failures = append(failures, fmt.Errorf("rn-pad: %w", err))
 	}
 	applied, err = s.applyQuill(ctx, env, warn)
 	outcome.Applied = append(outcome.Applied, applied...)
 	if err != nil {
-		return outcome, fmt.Errorf("%s: %w", quillLabel, err)
+		failures = append(failures, fmt.Errorf("%s: %w", quillLabel, err))
+	}
+	if err := errors.Join(failures...); err != nil {
+		return outcome, err
+	}
+	// Last, because it may have to wait for a person at a terminal.
+	applied, err = applyAUR(ctx, env)
+	outcome.Applied = append(outcome.Applied, applied...)
+	if err != nil {
+		return outcome, err
 	}
 	outcome.Message = message(outcome.Applied, warnings)
 	return outcome, nil
@@ -498,6 +519,38 @@ func applyDictation(ctx context.Context, env *engine.Env) ([]engine.Action, erro
 		return nil, fmt.Errorf("dictation backend is still not %q after the Omarchy installer", dictationBackend)
 	}
 	return []engine.Action{dictationAction()}, nil
+}
+
+func applyAUR(ctx context.Context, env *engine.Env) ([]engine.Action, error) {
+	missing, err := missingPackages(ctx, env, AURPackages)
+	if err != nil || len(missing) == 0 {
+		return nil, err
+	}
+	argv := aurArgv(missing)
+	if !env.Interactive {
+		return nil, &engine.ManualRequiredError{
+			StepID: ID,
+			Reason: "installing from the AUR asks for the sudo password; the other applications are done",
+			Argv:   argv,
+		}
+	}
+	env.Log("running %s", engine.ShellJoin(argv))
+	res, err := engine.RunInteractive(ctx, env, argv[0], argv[1:]...)
+	if err != nil {
+		return nil, fmt.Errorf("install from the AUR: %w", err)
+	}
+	still, err := missingPackages(ctx, env, AURPackages)
+	if err != nil {
+		return nil, err
+	}
+	if res.ExitCode != 0 || len(still) > 0 {
+		return nil, fmt.Errorf("the AUR install did not finish (exit code %d); missing: %s", res.ExitCode, strings.Join(still, ", "))
+	}
+	actions := make([]engine.Action, 0, len(missing))
+	for _, pkg := range missing {
+		actions = append(actions, aurAction(pkg))
+	}
+	return actions, nil
 }
 
 func (s *Step) applyRnPad(ctx context.Context, env *engine.Env, warn func(string, ...any)) ([]engine.Action, error) {
@@ -543,7 +596,7 @@ func (s *Step) applyRnPad(ctx context.Context, env *engine.Env, warn func(string
 }
 
 func cleanCache(dir string) error {
-	for _, pattern := range []string{"*.pkg.tar.zst", "*.tar.gz", ".rn-setup-tmp-*", "stage-*"} {
+	for _, pattern := range []string{"*.tar.gz", ".rn-setup-tmp-*", "stage-*"} {
 		stale, err := filepath.Glob(filepath.Join(dir, pattern))
 		if err != nil {
 			return err
@@ -557,128 +610,11 @@ func cleanCache(dir string) error {
 	return nil
 }
 
-func (s *Step) applyRelease(ctx context.Context, env *engine.Env, app releaseApp, warn func(string, ...any)) ([]engine.Action, error) {
-	st, err := s.inspectRelease(ctx, env, app)
-	if err != nil {
-		return nil, err
-	}
-	if st.lookupErr != nil {
-		return nil, st.lookupErr
-	}
-	if !st.pending {
-		return nil, nil
-	}
-	assets, err := s.cfg.releaseAssets(ctx, app.repo, st.tag)
-	if err != nil {
-		return nil, err
-	}
-	pkg, err := selectAsset(assets, app.pattern)
-	if err != nil {
-		return nil, err
-	}
-	cache := cacheDir(env, app.label)
-	if err := cleanCache(cache); err != nil {
-		return nil, err
-	}
-	env.Log("downloading %s %s (%s)", app.label, st.tag, pkg.Name)
-	file := filepath.Join(cache, pkg.Name)
-	sum, err := s.cfg.download(ctx, pkg.URL, file)
-	if err != nil {
-		return nil, err
-	}
-	verified, err := s.cfg.verifyPublished(ctx, assets, pkg.Name, sum)
-	if err != nil {
-		_ = os.Remove(file)
-		return nil, err
-	}
-	action := releaseAction(binPath(env, app.label), app.label, st.tag, true, nil)
-	if !verified {
-		warn("%s %s publishes no checksum file; installed without verification", app.label, st.tag)
-		action.Description += " (unverified: no published checksum)"
-	}
-	if err := installPackage(ctx, env, app.label, file, cache); err != nil {
-		return nil, err
-	}
-	if err := atomicWrite(markerPath(env, app.label), strings.NewReader(st.tag+"\n"), 0o644); err != nil {
-		return nil, fmt.Errorf("write version marker: %w", err)
-	}
-	return []engine.Action{action}, nil
-}
-
-// installPackage extracts an Arch package and copies its binaries and desktop
-// data under ~/.local.
-func installPackage(ctx context.Context, env *engine.Env, label, file, cache string) error {
-	stage, err := os.MkdirTemp(cache, "stage-*")
-	if err != nil {
-		return fmt.Errorf("create staging directory: %w", err)
-	}
-	defer os.RemoveAll(stage)
-	if err := run(ctx, env, "tar", "-I", "zstd", "-xf", file, "-C", stage); err != nil {
-		return err
-	}
-
-	bins, err := stagedBinaries(stage)
-	if err != nil {
-		return err
-	}
-	if bins[label] == "" {
-		return fmt.Errorf("package does not contain usr/bin/%s", label)
-	}
-	shares := []struct{ name, dest string }{
-		{"applications", env.LaunchersDir()},
-		{"icons", filepath.Join(env.Home, ".local", "share", "icons")},
-		{"pixmaps", filepath.Join(env.Home, ".local", "share", "pixmaps")},
-	}
-	for _, share := range shares {
-		source := filepath.Join(stage, "usr", "share", share.name)
-		if !isDir(source) {
-			continue
-		}
-		if err := os.MkdirAll(share.dest, 0o755); err != nil {
-			return fmt.Errorf("create %s: %w", share.dest, err)
-		}
-		if err := run(ctx, env, "cp", "-a", "--", source+"/.", share.dest+"/"); err != nil {
-			return err
-		}
-	}
-	for name, source := range bins {
-		if err := installBinary(source, binPath(env, name)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// stagedBinaries maps each usr/bin name to its real file. Links leaving the
-// staging directory are rejected: they would copy an unrelated host file.
-func stagedBinaries(stage string) (map[string]string, error) {
-	root, err := filepath.EvalSymlinks(stage)
-	if err != nil {
-		return nil, err
-	}
-	entries, err := os.ReadDir(filepath.Join(root, "usr", "bin"))
-	if err != nil {
-		return nil, fmt.Errorf("read package binaries: %w", err)
-	}
-	bins := make(map[string]string, len(entries))
-	for _, entry := range entries {
-		real, err := filepath.EvalSymlinks(filepath.Join(root, "usr", "bin", entry.Name()))
-		if err != nil {
-			return nil, fmt.Errorf("resolve package binary: %w", err)
-		}
-		if !strings.HasPrefix(real, root+string(filepath.Separator)) {
-			return nil, fmt.Errorf("package binary %s links outside the package: %s", entry.Name(), real)
-		}
-		bins[entry.Name()] = real
-	}
-	return bins, nil
-}
-
 // Verify checks the local postconditions. It never uses the network: whether
 // a newer release exists is reported by Plan.
 func (s *Step) Verify(ctx context.Context, env *engine.Env) (engine.VerifyResult, error) {
 	problems := make([]string, 0)
-	missing, err := missingPackages(ctx, env)
+	missing, err := missingPackages(ctx, env, slices.Concat(Packages, AURPackages))
 	if err != nil {
 		return engine.VerifyResult{}, err
 	}
@@ -699,11 +635,7 @@ func (s *Step) Verify(ctx context.Context, env *engine.Env) (engine.VerifyResult
 	if theme.pending {
 		problems = append(problems, "Firefox system theme not set in "+theme.path)
 	}
-	labels := []string{rnPadLabel, quillLabel}
-	for _, app := range releaseApps {
-		labels = append(labels, app.label)
-	}
-	for _, label := range labels {
+	for _, label := range []string{rnPadLabel, quillLabel} {
 		if !isExecutable(binPath(env, label)) {
 			problems = append(problems, "application missing: "+binPath(env, label))
 		}
