@@ -32,12 +32,27 @@ type release struct {
 // fakeGitHub serves the latest-release redirect, asset downloads and the
 // release API for a fixed set of repositories.
 type fakeGitHub struct {
-	releases map[string]*release
-	requests []string
+	releases  map[string]*release
+	requests  []string
+	quillSums string // when set, served at /data/sums/<tag>.txt instead of the default
 }
+
+const quillBundleContent = "quill-bundle"
 
 func (g *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.requests = append(g.requests, r.Method+" "+r.URL.Path)
+	if r.URL.Path == "/data/release-tag.txt" {
+		_, _ = w.Write([]byte("v2026.1.1\n"))
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/data/sums/") {
+		sums := g.quillSums
+		if sums == "" {
+			sums = sum(quillBundleContent) + "  " + quillAsset + "\n"
+		}
+		_, _ = w.Write([]byte(sums))
+		return
+	}
 	for repo, rel := range g.releases {
 		base := "/" + repo + "/releases/"
 		switch {
@@ -95,6 +110,10 @@ func (f *fakeRunner) Run(_ context.Context, name string, args ...string) (engine
 			f.installed[pkg] = true
 		}
 		return engine.CmdResult{}, nil
+	case strings.HasSuffix(call, "/quill --quit"):
+		return engine.CmdResult{}, nil
+	case name == "omarchy-themed-icons":
+		return engine.CmdResult{}, nil
 	case call == "omarchy install dictation superwhisper --background":
 		writeFile(f.t, filepath.Join(f.home, DictationRelative), "superwhisper\n", 0o644)
 		return engine.CmdResult{}, nil
@@ -129,6 +148,29 @@ func (f *fakeRunner) Run(_ context.Context, name string, args ...string) (engine
 	case name == "cp":
 		if !strings.HasPrefix(args[len(args)-1], f.home) {
 			return engine.CmdResult{}, errors.New("cp outside the test home: " + call)
+		}
+		return engine.CmdResult{}, exec.Command(name, args...).Run()
+	case name == "tar" && len(args) == 4 && args[0] == "-xzf":
+		content, err := os.ReadFile(args[1])
+		if err != nil {
+			return engine.CmdResult{}, err
+		}
+		pkg := filepath.Join(args[3], quillPkgDir)
+		writeFile(f.t, filepath.Join(pkg, quillLabel), "bin:"+string(content), 0o755)
+		writeFile(f.t, filepath.Join(pkg, "install.sh"), `#!/bin/sh
+set -eu
+prefix=$1
+here=$(dirname $0)
+mkdir -p $prefix/opt/quill $prefix/bin $prefix/share/applications
+cp -a $here/. $prefix/opt/quill/
+ln -sf $prefix/opt/quill/quill $prefix/bin/quill
+printf desktop > $prefix/share/applications/org.shinycake.quill.desktop
+`, 0o755)
+		writeFile(f.t, filepath.Join(pkg, "share/applications/org.shinycake.quill.desktop"), "Exec=quill %u\n", 0o644)
+		return engine.CmdResult{}, nil
+	case name == "bash":
+		if !strings.HasPrefix(args[len(args)-1], f.home) {
+			return engine.CmdResult{}, errors.New("installer prefix outside the test home: " + call)
 		}
 		return engine.CmdResult{}, exec.Command(name, args...).Run()
 	}
@@ -179,7 +221,7 @@ type fixture struct {
 	env    *engine.Env
 }
 
-// newFixture returns a machine where both packages are installed and
+// newFixture returns a machine where all packages are installed and
 // dictation is selected, but no release app is present.
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
@@ -197,11 +239,14 @@ func newFixture(t *testing.T) *fixture {
 			"packaging-checksums.txt": sum("other") + "  other.tar.xz\n",
 			"checksums.txt":           sum("zap") + " *" + zapPkg + "\n",
 		}},
+		quillRepo: {tag: "v2026.1.1", assets: map[string]string{
+			quillAsset: quillBundleContent,
+		}},
 	}}
 	f.server = httptest.NewServer(f.github)
 	t.Cleanup(f.server.Close)
-	f.runner = &fakeRunner{t: t, home: home, installed: map[string]bool{SuperwhisperPackage: true, FirefoxPackage: true}}
-	f.step = NewWithConfig(Config{HTTPClient: f.server.Client(), GitHubURL: f.server.URL, GitHubAPIURL: f.server.URL})
+	f.runner = &fakeRunner{t: t, home: home, installed: map[string]bool{SuperwhisperPackage: true, FirefoxPackage: true, KodiPackage: true, KodiJoystickPackage: true, EvolutionPackage: true, ICalendarPackage: true, RecurringPackage: true}}
+	f.step = NewWithConfig(Config{HTTPClient: f.server.Client(), GitHubURL: f.server.URL, GitHubAPIURL: f.server.URL, QuillSiteURL: f.server.URL + "/data"})
 	f.env = &engine.Env{Home: home, Runner: f.runner}
 	writeFile(t, filepath.Join(home, DictationRelative), "superwhisper\n", 0o644)
 	return f
@@ -248,11 +293,17 @@ func TestFullApplyThenIdempotent(t *testing.T) {
 	f := newFixture(t)
 	writeFile(t, filepath.Join(f.home, CacheRelative, "yapfast/old.pkg.tar.zst"), "stale", 0o644)
 	res := f.mustApply()
-	if res.Status != "applied" || len(res.Applied) != 3 || strings.Contains(res.Message, "warning") {
+	if res.Status != "applied" || len(res.Applied) != 4 || strings.Contains(res.Message, "warning") {
 		t.Fatalf("unexpected result: %+v", res)
 	}
-	if readFile(t, f.bin("rn-pad")) != "rn-pad v1" || readFile(t, f.bin("yapfast")) != "bin:yap" || readFile(t, f.bin("zapfast")) != "bin:zap" {
+	if readFile(t, f.bin("rn-pad")) != "rn-pad v1" || readFile(t, f.bin("yapfast")) != "bin:yap" || readFile(t, f.bin("zapfast")) != "bin:zap" || readFile(t, f.bin("quill")) != "bin:"+quillBundleContent {
 		t.Fatal("unexpected installed binaries")
+	}
+	if got := readFile(t, markerPath(f.env, "quill")); got != "v2026.1.1\n" {
+		t.Fatalf("quill marker = %q", got)
+	}
+	if f.runner.count("omarchy-themed-icons") != 1 {
+		t.Fatalf("themed icons must run once after quill install.sh, calls = %v", f.runner.calls)
 	}
 	for _, path := range []string{".local/share/applications/yapfast.desktop", ".local/share/icons/hicolor/zapfast.png"} {
 		readFile(t, filepath.Join(f.home, path))
@@ -266,7 +317,7 @@ func TestFullApplyThenIdempotent(t *testing.T) {
 	}
 
 	res = f.mustApply()
-	if res.Status != "satisfied" || f.github.downloads(yapPkg) != 1 || f.github.downloads(rnPadAsset) != 1 {
+	if res.Status != "satisfied" || f.github.downloads(yapPkg) != 1 || f.github.downloads(rnPadAsset) != 1 || f.github.downloads(quillAsset) != 1 {
 		t.Fatalf("second run = %+v, requests %v", res, f.github.requests)
 	}
 }
@@ -296,7 +347,7 @@ func TestPlanAndVerifyAreReadOnly(t *testing.T) {
 	if len(f.github.requests) != requests {
 		t.Fatal("verify must not use the network")
 	}
-	if v.OK || len(v.Problems) != 7 {
+	if v.OK || len(v.Problems) != 13 {
 		t.Fatalf("verify = %+v", v)
 	}
 	if !reflect.DeepEqual(before, snapshot()) {
@@ -314,7 +365,7 @@ func TestPackagesShareOneAuthorizationThenFinishAsUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := f.plan()
-	want := []string{"pacman", "-S", "--noconfirm", "--needed", "--", SuperwhisperPackage, FirefoxPackage}
+	want := []string{"pacman", "-S", "--noconfirm", "--needed", "--", SuperwhisperPackage, FirefoxPackage, KodiPackage, KodiJoystickPackage, EvolutionPackage, ICalendarPackage, RecurringPackage}
 	if !p.RequiresRoot || !reflect.DeepEqual(p.RootArgv, want) {
 		t.Fatalf("plan = %+v", p)
 	}
@@ -495,7 +546,7 @@ func TestOfflinePlanIsPendingAndApplyFails(t *testing.T) {
 	f.mustApply()
 	f.server.Close()
 	p := f.plan()
-	if len(p.Changes) != 3 || !strings.Contains(p.Changes[0].Description, "could not be determined") {
+	if len(p.Changes) != 4 || !strings.Contains(p.Changes[0].Description, "could not be determined") {
 		t.Fatalf("offline plan = %+v", p.Changes)
 	}
 	if _, err := f.apply(); err == nil || !strings.Contains(err.Error(), "look up latest release") {
@@ -504,5 +555,24 @@ func TestOfflinePlanIsPendingAndApplyFails(t *testing.T) {
 	v, err := f.step.Verify(context.Background(), f.env)
 	if err != nil || !v.OK {
 		t.Fatalf("offline verify = %+v, %v", v, err)
+	}
+}
+
+func TestQuillChecksumMismatchKeepsInstalledBinary(t *testing.T) {
+	f := newFixture(t)
+	f.github.quillSums = sum("tampered") + "  " + quillAsset + "\n"
+	writeFile(t, f.bin(quillLabel), "old", 0o755)
+	_, err := f.apply()
+	if err == nil || !strings.Contains(err.Error(), "sha256 mismatch") {
+		t.Fatalf("apply error = %v", err)
+	}
+	if readFile(t, f.bin(quillLabel)) != "old" {
+		t.Fatal("installed binary changed")
+	}
+	if f.runner.count("tar -xzf") != 0 {
+		t.Fatalf("unverified bundle must not be extracted: %v", f.runner.calls)
+	}
+	if _, err := os.Stat(markerPath(f.env, quillLabel)); !os.IsNotExist(err) {
+		t.Fatal("marker written after failure")
 	}
 }

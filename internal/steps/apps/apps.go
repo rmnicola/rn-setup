@@ -1,5 +1,6 @@
 // Package apps implements the applications step: Superwhisper dictation,
-// Firefox and its theme, rn-pad, Yapfast (Discord) and ZapFast (WhatsApp).
+// Firefox and its theme, rn-pad, Yapfast (Discord), ZapFast (WhatsApp),
+// Kodi (Emby media center) and Quill (Telegram).
 // Versions are never pinned: every install takes the latest one available.
 //
 // Behavior mirrors setup/modules/apps.sh in rmnicola/Dotfiles. Yapfast is
@@ -23,9 +24,19 @@ import (
 const ID = "apps"
 
 const (
-	// SuperwhisperPackage and FirefoxPackage are the pacman packages.
+	// SuperwhisperPackage, FirefoxPackage and KodiPackage are the pacman packages.
 	SuperwhisperPackage = "superwhisper-bin"
 	FirefoxPackage      = "firefox"
+	KodiPackage         = "kodi-gles"
+	// KodiJoystickPackage lets Kodi read game controllers.
+	KodiJoystickPackage = "kodi-addon-peripheral-joystick"
+	// EvolutionPackage signs in to Google and holds the calendars that the bar
+	// clock shows.
+	EvolutionPackage = "evolution"
+	// ICalendarPackage and RecurringPackage let the calendar sync read the
+	// events; without them the bar has a clock and no agenda.
+	ICalendarPackage = "python-icalendar"
+	RecurringPackage = "python-recurring-ical-events"
 	// DictationRelative is Omarchy's dictation backend file, relative to $HOME.
 	DictationRelative = ".config/omarchy/defaults/dictation"
 	// MarkersRelative holds the <label>.version markers, relative to $HOME.
@@ -41,7 +52,7 @@ const (
 )
 
 // Packages are the pacman packages, installed under a single authorization.
-var Packages = []string{SuperwhisperPackage, FirefoxPackage}
+var Packages = []string{SuperwhisperPackage, FirefoxPackage, KodiPackage, KodiJoystickPackage, EvolutionPackage, ICalendarPackage, RecurringPackage}
 
 type releaseApp struct {
 	label   string
@@ -59,6 +70,7 @@ type Config struct {
 	HTTPClient   *http.Client // default http.DefaultClient
 	GitHubURL    string       // default https://github.com
 	GitHubAPIURL string       // default https://api.github.com
+	QuillSiteURL string       // default https://shinycake.github.io/quill/data
 }
 
 // Step is the applications step.
@@ -76,7 +88,7 @@ func (s *Step) ID() string        { return ID }
 func (s *Step) Title() string     { return "Install applications" }
 func (s *Step) Destructive() bool { return false }
 func (s *Step) Description() string {
-	return "Install the latest Superwhisper dictation, Firefox (with the system light/dark theme), rn-pad, Yapfast (Discord) and ZapFast (WhatsApp)."
+	return "Install the latest Superwhisper dictation, Firefox (with the system light/dark theme), rn-pad, Yapfast (Discord), ZapFast (WhatsApp), Kodi (Emby media center), Quill (Telegram) and Evolution (Google calendars for the bar)."
 }
 
 func installArgv(packages []string) []string {
@@ -350,6 +362,13 @@ func (s *Step) planUser(ctx context.Context, env *engine.Env) ([]engine.Action, 
 			changes = append(changes, releaseAction(binPath(env, st.label), st.label, st.tag, st.installed, st.lookupErr))
 		}
 	}
+	quill, err := s.inspectQuill(ctx, env)
+	if err != nil {
+		return nil, theme, err
+	}
+	if quill.pending {
+		changes = append(changes, releaseAction(binPath(env, quillLabel), quillLabel, quill.tag, quill.installed, quill.lookupErr))
+	}
 	return changes, theme, nil
 }
 
@@ -437,6 +456,11 @@ func (s *Step) Apply(ctx context.Context, env *engine.Env, _ engine.Plan) (engin
 			return outcome, fmt.Errorf("%s: %w", app.label, err)
 		}
 	}
+	applied, err = s.applyQuill(ctx, env, warn)
+	outcome.Applied = append(outcome.Applied, applied...)
+	if err != nil {
+		return outcome, fmt.Errorf("%s: %w", quillLabel, err)
+	}
 	outcome.Message = message(outcome.Applied, warnings)
 	return outcome, nil
 }
@@ -514,7 +538,7 @@ func (s *Step) applyRnPad(ctx context.Context, env *engine.Env, warn func(string
 }
 
 func cleanCache(dir string) error {
-	for _, pattern := range []string{"*.pkg.tar.zst", ".rn-setup-tmp-*", "stage-*"} {
+	for _, pattern := range []string{"*.pkg.tar.zst", "*.tar.gz", ".rn-setup-tmp-*", "stage-*"} {
 		stale, err := filepath.Glob(filepath.Join(dir, pattern))
 		if err != nil {
 			return err
@@ -670,7 +694,11 @@ func (s *Step) Verify(ctx context.Context, env *engine.Env) (engine.VerifyResult
 	if theme.pending {
 		problems = append(problems, "Firefox system theme not set in "+theme.path)
 	}
-	for _, label := range []string{rnPadLabel, releaseApps[0].label, releaseApps[1].label} {
+	labels := []string{rnPadLabel, quillLabel}
+	for _, app := range releaseApps {
+		labels = append(labels, app.label)
+	}
+	for _, label := range labels {
 		if !isExecutable(binPath(env, label)) {
 			problems = append(problems, "application missing: "+binPath(env, label))
 		}

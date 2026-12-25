@@ -24,11 +24,18 @@ Implemented steps run in this order (hardware/devices first):
    `$HOME`, backing up anything already there.
 6. `apps` — install the latest Superwhisper dictation, Firefox (and its
    theme), rn-pad, Yapfast and ZapFast.
-7. `aircon` — manual step: capture the LG ThinQ access token of the
+7. `calendar` — add the `tmn73.calendar` shell plugin that the Dotfiles bar
+   clock (`rnicola.clock`) is built on. Connecting Google is manual, with
+   `rn-agenda-contas` from Dotfiles.
+8. `bitwarden` — manual step: prompt hidden on the TTY and store the
+   Bitwarden master password in the session keyring (service `rn-pad`,
+   item `bitwarden`) for the rn-pad `LB+RB+R3` chord. Agent/JSON and TUI
+   runs return `manual_required` with the exact command instead of
+   prompting; the secret is never printed, logged or kept by rn-setup.
+9. `aircon` — manual step: capture the LG ThinQ access token of the
    `rnicola.aircon` bar plugin in the browser. The helper comes from Dotfiles
    via `links`; the token stays in `$XDG_CONFIG_HOME/omarchy/aircon/token`
-   (0600, never printed or versioned) and the step never runs from an
-   agent/TUI run (returns `manual_required` with the exact command).
+   (0600). Agent/JSON and TUI runs return `manual_required`.
 
 Future steps (`system config`, `git`, etc.) plug into the same engine.
 
@@ -40,7 +47,7 @@ internal/
   engine/                  step interface, Plan/Action/Result types, engine
   system/                  real OS env: $HOME, ExecRunner, euid
   steps/
-    steps.go               step registry: tpm, openrgb, keyboard, cleanup, links, apps, aircon
+    steps.go               step registry: tpm, openrgb, keyboard, cleanup, links, apps, calendar, bitwarden, aircon
     tpm/                   TPM2 LUKS auto-unlock step + tests
     openrgb/               OpenRGB LED off step + tests
     keyboard/              CIDOO QK61 VIA/QMK udev rule step + tests
@@ -48,6 +55,8 @@ internal/
     links/                 dotfiles symlink step + tests
     apps/                  applications step (releases, Firefox) + tests
     aircon/                manual LG ThinQ sign-in step (browser) + tests
+    calendar/              calendar shell plugin step + tests
+    bitwarden/             manual keyring secret step (hidden TTY prompt) + tests
   cli/                     non-interactive agent CLI + JSON contract + tests
   tui/                     Bubble Tea human interface + tests
   testutil/                shared test fake for pacman
@@ -136,11 +145,11 @@ never prompts for input/password, and never invokes `sudo` or `pkexec`
 automatically.
 
 ```sh
-rn-setup list   [--json] [--only tpm,openrgb,keyboard,cleanup,links,apps,aircon]
-rn-setup plan   [--json] [--only tpm,openrgb,keyboard,cleanup,links,apps,aircon]
-rn-setup apply  [--json] [--only tpm,openrgb,keyboard,cleanup,links,apps,aircon] [--dry-run] [--yes]
-rn-setup verify [--json] [--only tpm,openrgb,keyboard,cleanup,links,apps,aircon]
-rn-setup status [--json] [--only tpm,openrgb,keyboard,cleanup,links,apps,aircon]
+rn-setup list   [--json] [--only tpm,openrgb,keyboard,cleanup,links,apps,calendar,bitwarden,aircon]
+rn-setup plan   [--json] [--only tpm,openrgb,keyboard,cleanup,links,apps,calendar,bitwarden,aircon]
+rn-setup apply  [--json] [--only tpm,openrgb,keyboard,cleanup,links,apps,calendar,bitwarden,aircon] [--dry-run] [--yes]
+rn-setup verify [--json] [--only tpm,openrgb,keyboard,cleanup,links,apps,calendar,bitwarden,aircon]
+rn-setup status [--json] [--only tpm,openrgb,keyboard,cleanup,links,apps,calendar,bitwarden,aircon]
 rn-setup version [--json]
 rn-setup help
 ```
@@ -161,11 +170,11 @@ Examples:
 # Read-only inspection
 rn-setup list --json
 rn-setup status --json
-rn-setup plan --only tpm,openrgb,keyboard,cleanup,links,apps,aircon --json
+rn-setup plan --only tpm,openrgb,keyboard,cleanup,links,apps,calendar,bitwarden,aircon --json
 rn-setup verify --json
 
 # Dry-run apply (read-only, no root needed)
-rn-setup apply --only tpm,openrgb,keyboard,cleanup,links,apps,aircon --dry-run --json
+rn-setup apply --only tpm,openrgb,keyboard,cleanup,links,apps,calendar,bitwarden,aircon --dry-run --json
 rn-setup apply --only cleanup --dry-run --json
 
 # Real apply by an agent/human with authorization
@@ -231,6 +240,7 @@ partial results. Error codes:
 | Code | Exit | Meaning |
 | --- | --- | --- |
 | `root_required` | 3 | Step needs root; includes `step`, `command`, `argv`. Run the command yourself (or via TUI) and retry. |
+| `manual_required` | 5 | Step needs a human on a terminal (e.g. the `bitwarden` secret prompt); includes `step`, `command`, `argv`. Run the command in a terminal; nothing was prompted or changed. |
 | `confirmation_required` | 4 | Destructive apply without `--yes`; `command` shows the exact follow-up command. |
 | `unknown_step` | 2 | `--only` named an unknown step; `available` lists valid IDs. |
 | `invalid_usage` | 2 | Unknown subcommand/flag/missing value. |
@@ -249,6 +259,7 @@ partial results. Error codes:
 | `2` | Usage error: invalid command/flag, unknown step, TUI requested without a TTY or with `--json`. |
 | `3` | `root_required` (structured error, no escalation attempted). |
 | `4` | `confirmation_required` (destructive apply needs `--yes`). |
+| `5` | `manual_required` (step must be run by hand in a terminal; no prompt attempted). |
 
 ## Implemented step: `tpm` (TPM2 LUKS auto-unlock)
 
@@ -409,8 +420,9 @@ Port of `setup/modules/links.sh` from `rmnicola/Dotfiles`. Never needs root.
 Port of `setup/modules/apps.sh` from `rmnicola/Dotfiles`. Versions are never
 pinned.
 
-- **Packages** (root): missing `superwhisper-bin` and `firefox` are installed
-  by one `pacman -S --noconfirm --needed -- <missing>` command, so there is a
+- **Packages** (root): the missing ones of `superwhisper-bin`, `firefox`,
+  `kodi-gles`, `kodi-addon-peripheral-joystick`, `evolution`,
+  `python-icalendar` and `python-recurring-ical-events` are installed by one `pacman -S --noconfirm --needed -- <missing>` command, so there is a
   single authorization. Everything below runs as the normal user; a root run
   installs the packages and then asks to re-run as the user.
 - **Superwhisper dictation**: when `~/.config/omarchy/defaults/dictation` is
@@ -482,7 +494,10 @@ bash -n install.sh
 ```
 
 Unit tests cover step registry order (`tpm`, `openrgb`, `keyboard`, `cleanup`,
-`links`, `apps`),
+`links`, `apps`, `bitwarden`),
+bitwarden plan/apply/verify with injected prompt/store fakes (manual-required
+outside a human TTY run, nothing stored on prompt error, secret never in
+outcomes),
 TPM plan/apply/verify with fake runner and temp Etc/Proc/Dev/State paths
 (config backup/rebuild, stale-token refresh, status stamp, dry-run, root
 re-exec flow without loops), OpenRGB package install / device off / marker /
@@ -495,6 +510,28 @@ links (fresh, idempotent, backups, wrong symlinks, invalid manifests), apps
 grouped root command, Firefox theme, offline behavior),
 the engine, CLI JSON/exit codes, and TUI view/state transitions. Tests never
 touch the real system or run sudo.
+
+## Implemented step: `bitwarden` (manual, session-keyring secret)
+
+Stores the Bitwarden master password in the session keyring (GNOME Keyring
+via `secret-tool store`, service `rn-pad`, item `bitwarden`) so the rn-pad
+`LB+RB+R3` chord can type it on demand. Rules:
+
+- The secret is typed only by a human at a hidden `/dev/tty` prompt (echo
+  off, confirmation twice) in a human CLI run (`rn-setup apply --only
+  bitwarden --yes` in a terminal) and piped over stdin to `secret-tool`.
+  It is never accepted via argv/flags/environment, and never printed,
+  logged or persisted by rn-setup; the keyring owns it (persistent across
+  reboots, unlocked automatically at graphical login).
+- Agent/`--json` runs, piped runs and the TUI never prompt: `apply`
+  returns `manual_required` (exit 5) with the exact command to run by hand.
+- `plan`/`list`/`status`/`verify` only check whether the item resolves
+  (5s lookup timeout); they report presence, never the value.
+- Satisfied once the item resolves, so re-runs are no-ops. The keyring
+  coordinates can be overridden with `RN_SETUP_BITWARDEN_SERVICE` /
+  `RN_SETUP_BITWARDEN_ITEM` (testing against a scratch item).
+- Remove the secret with `secret-tool clear service rn-pad item bitwarden`
+  (or the Dotfiles helper `rn-pad-bitwarden-set --clear`).
 
 ## Releases
 

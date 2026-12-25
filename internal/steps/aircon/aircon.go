@@ -2,7 +2,7 @@
 // bar plugin (rnicola.aircon): the personal access token of LG's official
 // ThinQ Connect API.
 //
-// The plugin and its rnicola-aircon-token helper come from Dotfiles through
+// The plugin and its rn-aircon-token helper come from Dotfiles through
 // the links step. The helper opens the browser, checks the token with LG and
 // keeps it in $XDG_CONFIG_HOME/omarchy/aircon/token (0600). rn-setup never
 // sees it.
@@ -49,7 +49,7 @@ func tokenPath(env *engine.Env) string {
 }
 
 func helperPath(env *engine.Env) string {
-	return filepath.Join(env.Home, ".local", "bin", "rnicola-aircon-token")
+	return filepath.Join(env.Home, ".local", "bin", "rn-aircon-token")
 }
 
 func tokenSaved(env *engine.Env) bool {
@@ -105,7 +105,7 @@ func (s *Step) Apply(ctx context.Context, env *engine.Env, _ engine.Plan) (engin
 	defer cancel()
 	res, err := env.Runner.Run(ctx, helperPath(env), "--timeout", "600")
 	if err != nil {
-		return engine.ApplyOutcome{}, fmt.Errorf("rnicola-aircon-token: %w", err)
+		return engine.ApplyOutcome{}, fmt.Errorf("rn-aircon-token: %w", err)
 	}
 	if res.ExitCode != 0 || !tokenSaved(env) {
 		return engine.ApplyOutcome{}, fmt.Errorf("the LG token was not saved: %s", reason(res))
@@ -133,7 +133,7 @@ func (s *Step) Verify(ctx context.Context, env *engine.Env) (engine.VerifyResult
 	defer cancel()
 	res, err := env.Runner.Run(ctx, helperPath(env), "--check-only")
 	if err != nil {
-		problems = append(problems, "rnicola-aircon-token could not run; run: rn-setup apply --only links")
+		problems = append(problems, "rn-aircon-token could not run; run: rn-setup apply --only links")
 	} else if res.ExitCode != 0 && !strings.Contains(res.Stderr, "(network:") {
 		problems = append(problems, fmt.Sprintf("LG no longer accepts the token; delete %s and run in a terminal: %s", tokenPath(env), retry))
 	}

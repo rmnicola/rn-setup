@@ -7,6 +7,8 @@ import (
 	"github.com/rmnicola/rn-setup/internal/engine"
 	"github.com/rmnicola/rn-setup/internal/steps/aircon"
 	"github.com/rmnicola/rn-setup/internal/steps/apps"
+	"github.com/rmnicola/rn-setup/internal/steps/bitwarden"
+	"github.com/rmnicola/rn-setup/internal/steps/calendar"
 	"github.com/rmnicola/rn-setup/internal/steps/cleanup"
 	"github.com/rmnicola/rn-setup/internal/steps/keyboard"
 	"github.com/rmnicola/rn-setup/internal/steps/links"
@@ -15,9 +17,10 @@ import (
 )
 
 // All returns every registered setup step in the canonical order:
-// hardware/devices first, then cleanup, dotfiles links and finally apps (which
-// rely on linked files such as the rn-pad user service) and finally the
-// manual secret step: aircon (which relies on helpers linked from Dotfiles).
+// hardware/devices first, then cleanup, dotfiles links, apps (which rely on
+// linked files such as the rn-pad user service), the calendar plugin under the linked bar clock, and finally the manual secret
+// steps: bitwarden (which relies on rn-pad being installed) and aircon (which
+// relies on helpers linked from Dotfiles).
 func All() []engine.Step {
 	return []engine.Step{
 		tpm.New(),
@@ -26,6 +29,8 @@ func All() []engine.Step {
 		cleanup.New(),
 		links.New(),
 		apps.New(),
+		calendar.New(),
+		bitwarden.New(),
 		aircon.New(),
 	}
 }

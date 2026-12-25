@@ -61,7 +61,7 @@ func TestApplySavesTokenOnce(t *testing.T) {
 	if err != nil || len(outcome.Applied) != 1 {
 		t.Fatalf("apply = %+v, %v", outcome, err)
 	}
-	if len(runner.calls) != 1 || runner.calls[0] != "rnicola-aircon-token --timeout 600" {
+	if len(runner.calls) != 1 || runner.calls[0] != "rn-aircon-token --timeout 600" {
 		t.Fatalf("calls = %v, want one capture", runner.calls)
 	}
 	plan, _ = s.Plan(context.Background(), env)
