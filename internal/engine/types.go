@@ -121,6 +121,11 @@ type Env struct {
 	Runner Runner
 	// IsRoot reports whether the current process already has root privileges.
 	IsRoot bool
+	// Interactive reports that a human is present on a real terminal and
+	// the step may prompt for input (e.g. a hidden password). It is set by
+	// the human CLI only: never in --json/agent mode and never by the TUI,
+	// so automated runs can never block on (or leak through) a prompt.
+	Interactive bool
 	// Logf receives human-readable progress logs. It may be nil.
 	Logf func(format string, args ...any)
 }
@@ -173,6 +178,29 @@ func (e *RootRequiredError) Error() string {
 		return fmt.Sprintf("root privileges required for step %s: %s (run: %s)", e.StepID, e.Reason, e.Command())
 	}
 	return fmt.Sprintf("root privileges required for step %s: %s", e.StepID, e.Reason)
+}
+
+// ManualRequiredError is returned when a step needs a human on a terminal
+// (e.g. typing a secret at a hidden prompt) but the current run cannot
+// prompt: agent/--json mode, a non-TTY pipeline, or the TUI. Callers must
+// surface Argv as the exact command to run by hand; nothing is prompted
+// for or changed automatically.
+type ManualRequiredError struct {
+	StepID string   `json:"step"`
+	Reason string   `json:"reason"`
+	Argv   []string `json:"argv"`
+}
+
+// Command returns the shell-ready command display for this error.
+func (e *ManualRequiredError) Command() string {
+	return ShellJoin(e.Argv)
+}
+
+func (e *ManualRequiredError) Error() string {
+	if e.Command() != "" {
+		return fmt.Sprintf("step %s must be run manually in a terminal: %s (run: %s)", e.StepID, e.Reason, e.Command())
+	}
+	return fmt.Sprintf("step %s must be run manually in a terminal: %s", e.StepID, e.Reason)
 }
 
 // ShellJoin renders an argv as a copy-pasteable shell command.

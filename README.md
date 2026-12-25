@@ -24,6 +24,11 @@ Implemented steps run in this order (hardware/devices first):
    `$HOME`, backing up anything already there.
 6. `apps` — install the latest Superwhisper dictation, Firefox (and its
    theme), rn-pad, Yapfast and ZapFast.
+7. `aircon` — manual step: capture the LG ThinQ access token of the
+   `rnicola.aircon` bar plugin in the browser. The helper comes from Dotfiles
+   via `links`; the token stays in `$XDG_CONFIG_HOME/omarchy/aircon/token`
+   (0600, never printed or versioned) and the step never runs from an
+   agent/TUI run (returns `manual_required` with the exact command).
 
 Future steps (`system config`, `git`, etc.) plug into the same engine.
 
@@ -35,13 +40,14 @@ internal/
   engine/                  step interface, Plan/Action/Result types, engine
   system/                  real OS env: $HOME, ExecRunner, euid
   steps/
-    steps.go               step registry: tpm, openrgb, keyboard, cleanup, links, apps
+    steps.go               step registry: tpm, openrgb, keyboard, cleanup, links, apps, aircon
     tpm/                   TPM2 LUKS auto-unlock step + tests
     openrgb/               OpenRGB LED off step + tests
     keyboard/              CIDOO QK61 VIA/QMK udev rule step + tests
     cleanup/               cleanup step + tests
     links/                 dotfiles symlink step + tests
     apps/                  applications step (releases, Firefox) + tests
+    aircon/                manual LG ThinQ sign-in step (browser) + tests
   cli/                     non-interactive agent CLI + JSON contract + tests
   tui/                     Bubble Tea human interface + tests
   testutil/                shared test fake for pacman
@@ -130,11 +136,11 @@ never prompts for input/password, and never invokes `sudo` or `pkexec`
 automatically.
 
 ```sh
-rn-setup list   [--json] [--only tpm,openrgb,keyboard,cleanup,links,apps]
-rn-setup plan   [--json] [--only tpm,openrgb,keyboard,cleanup,links,apps]
-rn-setup apply  [--json] [--only tpm,openrgb,keyboard,cleanup,links,apps] [--dry-run] [--yes]
-rn-setup verify [--json] [--only tpm,openrgb,keyboard,cleanup,links,apps]
-rn-setup status [--json] [--only tpm,openrgb,keyboard,cleanup,links,apps]
+rn-setup list   [--json] [--only tpm,openrgb,keyboard,cleanup,links,apps,aircon]
+rn-setup plan   [--json] [--only tpm,openrgb,keyboard,cleanup,links,apps,aircon]
+rn-setup apply  [--json] [--only tpm,openrgb,keyboard,cleanup,links,apps,aircon] [--dry-run] [--yes]
+rn-setup verify [--json] [--only tpm,openrgb,keyboard,cleanup,links,apps,aircon]
+rn-setup status [--json] [--only tpm,openrgb,keyboard,cleanup,links,apps,aircon]
 rn-setup version [--json]
 rn-setup help
 ```
@@ -155,11 +161,11 @@ Examples:
 # Read-only inspection
 rn-setup list --json
 rn-setup status --json
-rn-setup plan --only tpm,openrgb,keyboard,cleanup,links,apps --json
+rn-setup plan --only tpm,openrgb,keyboard,cleanup,links,apps,aircon --json
 rn-setup verify --json
 
 # Dry-run apply (read-only, no root needed)
-rn-setup apply --only tpm,openrgb,keyboard,cleanup,links,apps --dry-run --json
+rn-setup apply --only tpm,openrgb,keyboard,cleanup,links,apps,aircon --dry-run --json
 rn-setup apply --only cleanup --dry-run --json
 
 # Real apply by an agent/human with authorization

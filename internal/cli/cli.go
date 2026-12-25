@@ -24,6 +24,7 @@ const (
 	ExitUsage           = 2
 	ExitRootRequired    = 3
 	ExitConfirmRequired = 4
+	ExitManualRequired  = 5
 )
 
 const programName = "rn-setup"
@@ -269,6 +270,9 @@ func (a *App) cmdSetup(cmd string, args []string) int {
 	}
 
 	ctx := context.Background()
+	// Only a human CLI run on a TTY may prompt (e.g. hidden passwords);
+	// --json/agent mode and piped runs stay strictly non-interactive.
+	eng.Env().Interactive = !f.json && a.IsTTY != nil && a.IsTTY()
 	if f.json {
 		eng.Env().Logf = nil
 	} else {
@@ -398,6 +402,10 @@ func classifyCode(err error, fallback string) string {
 	if errors.As(err, &root) {
 		return "root_required"
 	}
+	var manual *engine.ManualRequiredError
+	if errors.As(err, &manual) {
+		return "manual_required"
+	}
 	var verify *engine.VerifyFailedError
 	if errors.As(err, &verify) {
 		return "verify_failed"
@@ -418,6 +426,10 @@ func exitForError(err error) int {
 	if errors.As(err, &root) {
 		return ExitRootRequired
 	}
+	var manual *engine.ManualRequiredError
+	if errors.As(err, &manual) {
+		return ExitManualRequired
+	}
 	var confirm *confirmationError
 	if errors.As(err, &confirm) {
 		return ExitConfirmRequired
@@ -437,6 +449,16 @@ func (a *App) fail(err error, jsonMode bool, code string, exitCode int, p *parti
 		body.Argv = root.Argv
 		if root.Reason != "" {
 			body.Message = fmt.Sprintf("root privileges required for step %s: %s", root.StepID, root.Reason)
+		}
+	}
+	var manual *engine.ManualRequiredError
+	if errors.As(err, &manual) {
+		body.Code = "manual_required"
+		body.Step = manual.StepID
+		body.Command = manual.Command()
+		body.Argv = manual.Argv
+		if manual.Reason != "" {
+			body.Message = fmt.Sprintf("step %s must be run manually in a terminal: %s", manual.StepID, manual.Reason)
 		}
 	}
 	var unknown *engine.UnknownStepError
@@ -553,10 +575,13 @@ Exit codes:
   2  invalid usage, unknown step/flag, TUI unavailable/non-TTY
   3  root privileges required (structured root_required; no sudo/pkexec was run)
   4  confirmation required (destructive apply without --yes)
+  5  manual step required (structured manual_required; run the command in a terminal)
 
 Safety:
   Agent subcommands never open a TUI, never prompt, and never invoke sudo or
   pkexec automatically. Root-requiring work returns a structured error with
-  the exact command to run.
+  the exact command to run. Steps that need a human typing on a terminal
+  (e.g. the bitwarden secret) likewise return manual_required outside a
+  human TTY run instead of prompting.
 `
 }
