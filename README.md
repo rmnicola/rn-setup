@@ -25,7 +25,7 @@ Implemented steps run in this order (hardware/devices first):
 6. `links` — symlink every `links.manifest` entry of the Dotfiles checkout into
    `$HOME`, backing up anything already there.
 7. `apps` — install the latest Superwhisper dictation, Firefox (and its
-   theme), Kodi, Evolution, qBittorrent, rn-pad, Yapfast, ZapFast and Quill.
+   theme), Kodi, Evolution, qBittorrent, Zsh, rn-pad, Yapfast, ZapFast and Quill.
 8. `calendar` — add the `tmn73.calendar` shell plugin that the Dotfiles bar
    clock (`rnicola.clock`) is built on. Connecting Google is manual, with
    `rn-agenda-contas` from Dotfiles.
@@ -148,11 +148,11 @@ never prompts for input/password, and never invokes `sudo` or `pkexec`
 automatically.
 
 ```sh
-rn-setup list   [--json] [--only tpm,openrgb,keyboard,cleanup,links,apps,calendar,bitwarden,aircon]
-rn-setup plan   [--json] [--only tpm,openrgb,keyboard,cleanup,links,apps,calendar,bitwarden,aircon]
-rn-setup apply  [--json] [--only tpm,openrgb,keyboard,cleanup,links,apps,calendar,bitwarden,aircon] [--dry-run] [--yes]
-rn-setup verify [--json] [--only tpm,openrgb,keyboard,cleanup,links,apps,calendar,bitwarden,aircon]
-rn-setup status [--json] [--only tpm,openrgb,keyboard,cleanup,links,apps,calendar,bitwarden,aircon]
+rn-setup list   [--json] [--only tpm,openrgb,keyboard,hardware,cleanup,links,apps,calendar,bitwarden,aircon]
+rn-setup plan   [--json] [--only tpm,openrgb,keyboard,hardware,cleanup,links,apps,calendar,bitwarden,aircon]
+rn-setup apply  [--json] [--only tpm,openrgb,keyboard,hardware,cleanup,links,apps,calendar,bitwarden,aircon] [--dry-run] [--yes]
+rn-setup verify [--json] [--only tpm,openrgb,keyboard,hardware,cleanup,links,apps,calendar,bitwarden,aircon]
+rn-setup status [--json] [--only tpm,openrgb,keyboard,hardware,cleanup,links,apps,calendar,bitwarden,aircon]
 rn-setup version [--json]
 rn-setup help
 ```
@@ -173,11 +173,11 @@ Examples:
 # Read-only inspection
 rn-setup list --json
 rn-setup status --json
-rn-setup plan --only tpm,openrgb,keyboard,cleanup,links,apps,calendar,bitwarden,aircon --json
+rn-setup plan --only tpm,openrgb,keyboard,hardware,cleanup,links,apps,calendar,bitwarden,aircon --json
 rn-setup verify --json
 
 # Dry-run apply (read-only, no root needed)
-rn-setup apply --only tpm,openrgb,keyboard,cleanup,links,apps,calendar,bitwarden,aircon --dry-run --json
+rn-setup apply --only tpm,openrgb,keyboard,hardware,cleanup,links,apps,calendar,bitwarden,aircon --dry-run --json
 rn-setup apply --only cleanup --dry-run --json
 
 # Real apply by an agent/human with authorization
@@ -432,7 +432,8 @@ pinned.
 
 - **Packages** (root): the missing ones of `superwhisper-bin`, `firefox`,
   `kodi-gles`, `kodi-addon-peripheral-joystick`, `evolution`, `qbittorrent`,
-  `steam-devices` (controller and uinput access for rn-pad),
+  `steam-devices` (controller and uinput access for rn-pad), `zsh`,
+  `zsh-syntax-highlighting`, `zsh-completions` (the login shell set up in Dotfiles),
   `python-icalendar` and `python-recurring-ical-events` are installed by one `pacman -S --noconfirm --needed -- <missing>` command, so there is a
   single authorization. Everything below runs as the normal user; a root run
   installs the packages and then asks to re-run as the user.

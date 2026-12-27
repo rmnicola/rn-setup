@@ -41,6 +41,11 @@ const (
 	ControllerPackage = "steam-devices"
 	// TorrentPackage is the torrent client.
 	TorrentPackage = "qbittorrent"
+	// ZshPackage is the login shell configured in Dotfiles; the other two are
+	// loaded by that configuration. Changing the login shell stays manual (chsh).
+	ZshPackage            = "zsh"
+	ZshHighlightPackage   = "zsh-syntax-highlighting"
+	ZshCompletionsPackage = "zsh-completions"
 	// DictationRelative is Omarchy's dictation backend file, relative to $HOME.
 	DictationRelative = ".config/omarchy/defaults/dictation"
 	// MarkersRelative holds the <label>.version markers, relative to $HOME.
@@ -56,7 +61,7 @@ const (
 )
 
 // Packages are the pacman packages, installed under a single authorization.
-var Packages = []string{SuperwhisperPackage, FirefoxPackage, KodiPackage, KodiJoystickPackage, EvolutionPackage, ICalendarPackage, RecurringPackage, ControllerPackage, TorrentPackage}
+var Packages = []string{SuperwhisperPackage, FirefoxPackage, KodiPackage, KodiJoystickPackage, EvolutionPackage, ICalendarPackage, RecurringPackage, ControllerPackage, TorrentPackage, ZshPackage, ZshHighlightPackage, ZshCompletionsPackage}
 
 // AURPackages are built and installed by Omarchy's AUR helper, which runs as the
 // user and asks for the sudo password itself: Yapfast (Discord) and ZapFast
@@ -85,7 +90,7 @@ func (s *Step) ID() string        { return ID }
 func (s *Step) Title() string     { return "Install applications" }
 func (s *Step) Destructive() bool { return false }
 func (s *Step) Description() string {
-	return "Install the latest Superwhisper dictation, Firefox (with the system light/dark theme), rn-pad, Yapfast (Discord), ZapFast (WhatsApp), Kodi (Emby media center), qBittorrent, Quill (Telegram) and Evolution (Google calendars for the bar)."
+	return "Install the latest Superwhisper dictation, Firefox (with the system light/dark theme), rn-pad, Yapfast (Discord), ZapFast (WhatsApp), Kodi (Emby media center), qBittorrent, Zsh, Quill (Telegram) and Evolution (Google calendars for the bar)."
 }
 
 func installArgv(packages []string) []string {
