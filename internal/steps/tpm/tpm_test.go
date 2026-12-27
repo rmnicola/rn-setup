@@ -297,7 +297,7 @@ func TestPlanNonRootMissingConfigIsReadOnlyAndRequiresRoot(t *testing.T) {
 
 func TestRootApplyConfiguresRebuildsEnrollsVerifiesAndStamps(t *testing.T) {
 	f := newFixture(t)
-	customUUID := "00000000-0000-0000-0000-000000000000"
+	customUUID := "11111111-1111-1111-1111-111111111111"
 	f.uuid = customUUID
 	f.setRuntimeCmdline("cryptdevice=PARTUUID=abc:root:allow-discards root=/dev/mapper/root rd.luks.name=" + customUUID + "=root")
 	originalCmdline := "cryptdevice=PARTUUID=abc:root:allow-discards zswap.enabled=1 root=/dev/mapper/root\n"
