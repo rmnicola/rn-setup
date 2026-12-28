@@ -73,6 +73,34 @@ func TestApplySavesTokenOnce(t *testing.T) {
 	}
 }
 
+func TestApplyFixesTokenPermissionsWithoutTTY(t *testing.T) {
+	env, runner := setup(t, false)
+	write(t, tokenPath(env), 0o644)
+	s := New()
+
+	plan, err := s.Plan(context.Background(), env)
+	if err != nil || plan.Status != engine.StatePending || len(plan.Changes) != 1 || plan.Changes[0].Kind != "token_chmod" {
+		t.Fatalf("plan = %+v, %v; want one pending chmod", plan, err)
+	}
+	outcome, err := s.Apply(context.Background(), env, plan)
+	if err != nil || len(outcome.Applied) != 1 || outcome.Applied[0].Kind != "token_chmod" {
+		t.Fatalf("apply = %+v, %v", outcome, err)
+	}
+	info, err := os.Stat(tokenPath(env))
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("token mode = %v, %v; want 0600", info.Mode().Perm(), err)
+	}
+	if len(runner.calls) != 0 {
+		t.Fatalf("chmod fix must not run the helper or open the browser: %v", runner.calls)
+	}
+	if plan, _ = s.Plan(context.Background(), env); plan.Status != engine.StateSatisfied {
+		t.Fatalf("plan after chmod = %+v, want satisfied", plan)
+	}
+	if outcome, err = s.Apply(context.Background(), env, plan); err != nil || len(outcome.Applied) != 0 {
+		t.Fatalf("second apply = %+v, %v; want no-op", outcome, err)
+	}
+}
+
 func TestApplyNonInteractiveNeverOpensTheBrowser(t *testing.T) {
 	env, runner := setup(t, false)
 	_, err := New().Apply(context.Background(), env, engine.Plan{})

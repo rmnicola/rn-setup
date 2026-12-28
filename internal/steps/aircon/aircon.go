@@ -57,6 +57,23 @@ func tokenSaved(env *engine.Env) bool {
 	return err == nil && info.Mode().IsRegular() && info.Size() > 0
 }
 
+func tokenPerm(env *engine.Env) (os.FileMode, bool) {
+	info, err := os.Stat(tokenPath(env))
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return 0, false
+	}
+	return info.Mode().Perm(), true
+}
+
+func chmodAction(env *engine.Env, perm os.FileMode) engine.Action {
+	return engine.Action{
+		Kind:   "token_chmod",
+		Target: tokenPath(env),
+		Description: fmt.Sprintf("restrict the LG ThinQ access token in %s to mode 0600 (currently %#o); the token itself is unchanged",
+			tokenPath(env), perm),
+	}
+}
+
 func saveAction(env *engine.Env) engine.Action {
 	return engine.Action{
 		Kind:        "secret_store",
@@ -69,9 +86,17 @@ func linksCommand(env *engine.Env) string {
 	return engine.ShellJoin(env.ApplyArgv("links"))
 }
 
-// Plan looks only at the saved file, so it works offline.
+// Plan looks only at the saved file, so it works offline. A saved token
+// with the wrong permissions is pending work (a chmod), not satisfied.
 func (s *Step) Plan(_ context.Context, env *engine.Env) (engine.Plan, error) {
-	if tokenSaved(env) {
+	if perm, saved := tokenPerm(env); saved {
+		if perm != 0o600 {
+			return engine.Plan{
+				Status:  engine.StatePending,
+				Summary: fmt.Sprintf("restrict the LG ThinQ access token in %s to mode 0600 (currently %#o)", tokenPath(env), perm),
+				Changes: []engine.Action{chmodAction(env, perm)},
+			}, nil
+		}
 		return engine.Plan{
 			Status:  engine.StateSatisfied,
 			Summary: "LG ThinQ access token present (" + tokenPath(env) + ")",
@@ -85,9 +110,19 @@ func (s *Step) Plan(_ context.Context, env *engine.Env) (engine.Plan, error) {
 	}, nil
 }
 
-// Apply opens the token capture, on human runs only.
+// Apply fixes the token permissions when they drifted, and otherwise opens
+// the token capture, on human runs only.
 func (s *Step) Apply(ctx context.Context, env *engine.Env, _ engine.Plan) (engine.ApplyOutcome, error) {
-	if tokenSaved(env) {
+	if perm, saved := tokenPerm(env); saved {
+		if perm != 0o600 {
+			if err := os.Chmod(tokenPath(env), 0o600); err != nil {
+				return engine.ApplyOutcome{}, fmt.Errorf("restrict the LG ThinQ access token permissions: %w", err)
+			}
+			return engine.ApplyOutcome{
+				Applied: []engine.Action{chmodAction(env, perm)},
+				Message: fmt.Sprintf("restricted the LG ThinQ access token in %s from mode %#o to 0600; the token itself is unchanged", tokenPath(env), perm),
+			}, nil
+		}
 		return engine.ApplyOutcome{Message: "LG ThinQ access token already present"}, nil
 	}
 	if !env.Interactive {
