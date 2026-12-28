@@ -27,7 +27,7 @@ Implemented steps run in this order (hardware/devices first):
 7. `apps` — install the latest Superwhisper dictation, Firefox (and its
    theme), Kodi, Evolution, qBittorrent, Zsh, rn-pad, Yapfast, ZapFast and Quill.
 8. `calendar` — add the `tmn73.calendar` shell plugin that the Dotfiles bar
-   clock (`rnicola.clock`) is built on. Connecting Google is manual, with
+   clock (`rn.clock`) is built on. Connecting Google is manual, with
    `rn-agenda-contas` from Dotfiles.
 9. `bitwarden` — manual step: prompt hidden on the TTY and store the
    Bitwarden master password in the session keyring (service `rn-pad`,
@@ -35,7 +35,7 @@ Implemented steps run in this order (hardware/devices first):
    runs return `manual_required` with the exact command instead of
    prompting; the secret is never printed, logged or kept by rn-setup.
 10. `aircon` — manual step: capture the LG ThinQ access token of the
-   `rnicola.aircon` bar plugin in the browser. The helper comes from Dotfiles
+   `rn.aircon` bar plugin in the browser. The helper comes from Dotfiles
    via `links`; the token stays in `$XDG_CONFIG_HOME/omarchy/aircon/token`
    (0600). Agent/JSON and TUI runs return `manual_required`.
 

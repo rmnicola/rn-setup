@@ -1,5 +1,5 @@
 // Package aircon implements the manual sign-in step of the air conditioner
-// bar plugin (rnicola.aircon): the personal access token of LG's official
+// bar plugin (rn.aircon): the personal access token of LG's official
 // ThinQ Connect API.
 //
 // The plugin and its rn-aircon-token helper come from Dotfiles through

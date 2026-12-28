@@ -1,5 +1,5 @@
 // Package calendar installs the tmn73.calendar shell plugin, which the bar
-// clock from Dotfiles (rnicola.clock) is built on. It is added but not
+// clock from Dotfiles (rn.clock) is built on. It is added but not
 // enabled: the clock loads its files. The plugin is pinned to a specific
 // upstream commit (the repo has no tags): `omarchy plugin add` clones HEAD,
 // then the step checks out the pin, so a fresh machine reproduces the same
