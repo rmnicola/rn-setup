@@ -58,6 +58,7 @@ const (
 	rnPadRepo        = "rmnicola/rn-pad"
 	rnPadAsset       = "rn-pad-linux-x86_64"
 	rnPadService     = "rn-pad.service"
+	openCodeService  = "opencode.service"
 )
 
 // Packages are the pacman packages, installed under a single authorization.
@@ -162,18 +163,18 @@ func dictationSelected(env *engine.Env) (bool, error) {
 	return backend == dictationBackend, nil
 }
 
-// serviceNeedsEnable reports whether the linked rn-pad unit exists but is not
+// serviceNeedsEnable reports whether the linked unit exists but is not
 // enabled. Without a unit there is nothing to manage.
-func serviceNeedsEnable(ctx context.Context, env *engine.Env) (exists, needsEnable bool, err error) {
-	unit := filepath.Join(env.Home, ".config", "systemd", "user", rnPadService)
+func serviceNeedsEnable(ctx context.Context, env *engine.Env, service string) (exists, needsEnable bool, err error) {
+	unit := filepath.Join(env.Home, ".config", "systemd", "user", service)
 	if _, err := os.Stat(unit); errors.Is(err, fs.ErrNotExist) {
 		return false, false, nil
 	} else if err != nil {
-		return false, false, fmt.Errorf("inspect %s: %w", rnPadService, err)
+		return false, false, fmt.Errorf("inspect %s: %w", service, err)
 	}
-	res, err := env.Runner.Run(ctx, "systemctl", "--user", "is-enabled", rnPadService)
+	res, err := env.Runner.Run(ctx, "systemctl", "--user", "is-enabled", service)
 	if err != nil {
-		return true, false, fmt.Errorf("checking %s: %w", rnPadService, err)
+		return true, false, fmt.Errorf("checking %s: %w", service, err)
 	}
 	return true, strings.TrimSpace(res.Stdout) != "enabled", nil
 }
@@ -192,7 +193,7 @@ type rnPadState struct {
 func (s *Step) inspectRnPad(ctx context.Context, env *engine.Env) (rnPadState, error) {
 	st := rnPadState{installed: isExecutable(binPath(env, rnPadLabel))}
 	var err error
-	if st.hasService, st.needsEnable, err = serviceNeedsEnable(ctx, env); err != nil {
+	if st.hasService, st.needsEnable, err = serviceNeedsEnable(ctx, env, rnPadService); err != nil {
 		return st, err
 	}
 	if st.tag, st.expected, st.lookupErr = s.latestRnPad(ctx); st.lookupErr != nil {
@@ -302,8 +303,8 @@ func releaseAction(target, label, tag string, installed bool, lookupErr error) e
 	return a
 }
 
-func serviceAction(kind, verb string) engine.Action {
-	return engine.Action{Kind: kind, Target: rnPadService, Description: verb + " user service " + rnPadService}
+func serviceAction(kind, verb, service string) engine.Action {
+	return engine.Action{Kind: kind, Target: service, Description: verb + " user service " + service}
 }
 
 func (st rnPadState) actions(env *engine.Env) []engine.Action {
@@ -312,10 +313,10 @@ func (st rnPadState) actions(env *engine.Env) []engine.Action {
 		actions = append(actions, releaseAction(binPath(env, rnPadLabel), rnPadLabel, st.tag, st.installed, st.lookupErr))
 	}
 	if st.needsEnable {
-		actions = append(actions, serviceAction("service_enable", "enable"))
+		actions = append(actions, serviceAction("service_enable", "enable", rnPadService))
 	}
 	if st.pending && st.hasService && st.lookupErr == nil {
-		actions = append(actions, serviceAction("service_restart", "restart"))
+		actions = append(actions, serviceAction("service_restart", "restart", rnPadService))
 	}
 	return actions
 }
@@ -378,6 +379,11 @@ func (s *Step) planUser(ctx context.Context, env *engine.Env) ([]engine.Action, 
 		return nil, theme, "", err
 	}
 	changes = append(changes, rnPad.actions(env)...)
+	if _, ocNeedsEnable, err := serviceNeedsEnable(ctx, env, openCodeService); err != nil {
+		return nil, theme, "", err
+	} else if ocNeedsEnable {
+		changes = append(changes, serviceAction("service_enable", "enable", openCodeService))
+	}
 	note := ""
 	if rnPad.localBuild != "" {
 		note = fmt.Sprintf("; kept the local rn-pad %s build (latest release: %s)", rnPad.localBuild, rnPad.tag)
@@ -479,6 +485,15 @@ func (s *Step) Apply(ctx context.Context, env *engine.Env, _ engine.Plan) (engin
 	}
 	if err := errors.Join(failures...); err != nil {
 		return outcome, err
+	}
+	if _, ocNeedsEnable, err := serviceNeedsEnable(ctx, env, openCodeService); err != nil {
+		return outcome, err
+	} else if ocNeedsEnable {
+		if err := run(ctx, env, "systemctl", "--user", "enable", openCodeService); err != nil {
+			warn("could not enable %s: %v", openCodeService, err)
+		} else {
+			outcome.Applied = append(outcome.Applied, serviceAction("service_enable", "enable", openCodeService))
+		}
 	}
 	// Dictation and the AUR may have to wait for a person at a terminal, so
 	// they run last: a manual_required from dictation is deferred until the
@@ -607,14 +622,14 @@ func (s *Step) applyRnPad(ctx context.Context, env *engine.Env, warn func(string
 		if err := run(ctx, env, "systemctl", "--user", "enable", rnPadService); err != nil {
 			warn("could not enable %s: %v", rnPadService, err)
 		} else {
-			applied = append(applied, serviceAction("service_enable", "enable"))
+			applied = append(applied, serviceAction("service_enable", "enable", rnPadService))
 		}
 	}
 	if st.pending && st.hasService {
 		if err := run(ctx, env, "systemctl", "--user", "restart", rnPadService); err != nil {
 			warn("could not restart %s (run: systemctl --user restart %s): %v", rnPadService, rnPadService, err)
 		} else {
-			applied = append(applied, serviceAction("service_restart", "restart"))
+			applied = append(applied, serviceAction("service_restart", "restart", rnPadService))
 		}
 	}
 	return applied, nil
@@ -665,12 +680,19 @@ func (s *Step) Verify(ctx context.Context, env *engine.Env) (engine.VerifyResult
 			problems = append(problems, "application missing: "+binPath(env, label))
 		}
 	}
-	_, needsEnable, err := serviceNeedsEnable(ctx, env)
+	_, needsEnable, err := serviceNeedsEnable(ctx, env, rnPadService)
 	if err != nil {
 		return engine.VerifyResult{}, err
 	}
 	if needsEnable {
 		problems = append(problems, "user service not enabled: "+rnPadService)
+	}
+	_, ocNeedsEnable, err := serviceNeedsEnable(ctx, env, openCodeService)
+	if err != nil {
+		return engine.VerifyResult{}, err
+	}
+	if ocNeedsEnable {
+		problems = append(problems, "user service not enabled: "+openCodeService)
 	}
 	return engine.VerifyResult{StepID: ID, OK: len(problems) == 0, Problems: problems}, nil
 }

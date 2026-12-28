@@ -79,14 +79,15 @@ func (g *fakeGitHub) downloads(name string) int {
 }
 
 type fakeRunner struct {
-	t          *testing.T
-	home       string
-	installed  map[string]bool
-	enabled    bool
-	restartErr bool
-	aurFails   bool
-	version    string // what `rn-pad --version` prints; empty when it cannot tell
-	calls      []string
+	t               *testing.T
+	home            string
+	installed       map[string]bool
+	enabled         bool
+	openCodeEnabled bool
+	restartErr      bool
+	aurFails        bool
+	version         string // what `rn-pad --version` prints; empty when it cannot tell
+	calls           []string
 }
 
 func (f *fakeRunner) Run(_ context.Context, name string, args ...string) (engine.CmdResult, error) {
@@ -130,6 +131,14 @@ func (f *fakeRunner) Run(_ context.Context, name string, args ...string) (engine
 		return engine.CmdResult{Stdout: "linked\n", ExitCode: 1}, nil
 	case call == "systemctl --user enable rn-pad.service":
 		f.enabled = true
+		return engine.CmdResult{}, nil
+	case call == "systemctl --user is-enabled opencode.service":
+		if f.openCodeEnabled {
+			return engine.CmdResult{Stdout: "enabled\n"}, nil
+		}
+		return engine.CmdResult{Stdout: "linked\n", ExitCode: 1}, nil
+	case call == "systemctl --user enable opencode.service":
+		f.openCodeEnabled = true
 		return engine.CmdResult{}, nil
 	case call == "systemctl --user restart rn-pad.service":
 		if f.restartErr {
@@ -251,6 +260,10 @@ func (f *fixture) bin(name string) string { return filepath.Join(f.home, ".local
 
 func (f *fixture) addService() {
 	writeFile(f.t, filepath.Join(f.home, ".config/systemd/user", rnPadService), "[Service]\n", 0o644)
+}
+
+func (f *fixture) addOpenCodeService() {
+	writeFile(f.t, filepath.Join(f.home, ".config/systemd/user", openCodeService), "[Service]\n", 0o644)
 }
 
 func has(actions []engine.Action, kind, targetSuffix string) bool {
@@ -453,6 +466,27 @@ func TestOneBrokenReleaseDoesNotHoldBackTheOthers(t *testing.T) {
 	}
 	if !isExecutable(f.bin("quill")) {
 		t.Error("quill was not installed")
+	}
+}
+
+func TestOpenCodeServiceIsEnabledAndVerified(t *testing.T) {
+	f := newFixture(t)
+	if p := f.plan(); has(p.Changes, "service_enable", openCodeService) {
+		t.Fatalf("without the linked unit there is nothing to enable: %+v", p.Changes)
+	}
+	f.addOpenCodeService()
+	if p := f.plan(); !has(p.Changes, "service_enable", openCodeService) {
+		t.Fatalf("linked but disabled opencode.service must be planned: %+v", p.Changes)
+	}
+	if v, err := f.step.Verify(context.Background(), f.env); err != nil || v.OK || !strings.Contains(strings.Join(v.Problems, "\n"), "user service not enabled: "+openCodeService) {
+		t.Fatalf("verify must flag the disabled service: %+v, %v", v, err)
+	}
+	f.mustApply()
+	if !f.runner.openCodeEnabled || f.runner.count("systemctl --user enable opencode.service") != 1 {
+		t.Fatalf("opencode.service must be enabled once: %v", f.runner.calls)
+	}
+	if p := f.plan(); has(p.Changes, "service_enable", openCodeService) {
+		t.Fatalf("enabled opencode.service must leave the plan: %+v", p.Changes)
 	}
 }
 
