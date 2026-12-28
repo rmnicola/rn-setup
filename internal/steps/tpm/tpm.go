@@ -129,6 +129,11 @@ type Status struct {
 	Verified       bool   `json:"verified"`
 	TPM2PCRs       string `json:"tpm2_pcrs"`
 	RebootRequired bool   `json:"reboot_required,omitempty"`
+	// RebuildPending is set before `omarchy boot rebuild` runs and cleared
+	// only after it succeeds: while set, Plan keeps offering the rebuild
+	// even when the boot files already match, so a failed rebuild is
+	// retried on the next run instead of looking satisfied.
+	RebuildPending bool   `json:"rebuild_pending,omitempty"`
 	VerifiedAt     string `json:"verified_at,omitempty"`
 }
 
@@ -385,12 +390,38 @@ func updatedCmdline(data []byte, uuid string) []byte {
 // verification record on this desktop: its boot_id is informational only
 // and is deliberately NOT required to match the current boot, so Plan
 // stays satisfied across reboots until the config or PCR binding changes
-// (a root run still re-tests the live token).
+// (a root run still re-tests the live token). A stamp with a pending boot
+// rebuild never counts as OK, even when Verified: the rebuild must be
+// retried first.
 func stampOK(st *inspected) bool {
 	if st.Stamp == nil {
 		return false
 	}
 	return st.Stamp.Verified &&
+		!st.Stamp.RebuildPending &&
+		st.Stamp.LuksUUID == st.UUID &&
+		st.Stamp.TPM2PCRs == st.cfg.pcrs()
+}
+
+// stampVerified is stampOK without the pending-rebuild condition: whether
+// the token was verified for this UUID/PCR binding at some point.
+func stampVerified(st *inspected) bool {
+	if st.Stamp == nil {
+		return false
+	}
+	return st.Stamp.Verified &&
+		st.Stamp.LuksUUID == st.UUID &&
+		st.Stamp.TPM2PCRs == st.cfg.pcrs()
+}
+
+// rebootPending reports whether the stamp says a boot rebuild still has to
+// happen (it was persisted before the rebuild and is cleared only after
+// the rebuild succeeds).
+func rebootPending(st *inspected) bool {
+	if st.Stamp == nil {
+		return false
+	}
+	return st.Stamp.RebuildPending &&
 		st.Stamp.LuksUUID == st.UUID &&
 		st.Stamp.TPM2PCRs == st.cfg.pcrs()
 }
@@ -623,7 +654,7 @@ func configActions(in *inspected) []engine.Action {
 	if !in.CmdlineOK {
 		actions = append(actions, actionCmdline(in))
 	}
-	if len(actions) > 0 {
+	if len(actions) > 0 || rebootPending(in) {
 		actions = append(actions, actionRebuild(in))
 	}
 	return actions
@@ -652,11 +683,14 @@ func nonRootPlan(in *inspected, env *engine.Env) engine.Plan {
 	}
 	if len(changes) > 0 {
 		plan.Status = engine.StatePending
+		filesChanged := !in.DropInOK || !in.CmdlineOK
 		switch {
-		case cfgChanged && !stampOK(in):
+		case filesChanged && !stampOK(in):
 			plan.Summary = "configure TPM2 boot files, rebuild linux-omarchy (reboot required), verify/refresh the TPM2 LUKS token and write the verification stamp (root required)"
-		case cfgChanged:
+		case filesChanged:
 			plan.Summary = "configure TPM2 boot files, rebuild linux-omarchy (reboot required), and verify the TPM2 LUKS token (root required)"
+		case rebootPending(in):
+			plan.Summary = "retry the pending linux-omarchy boot rebuild (a previous rebuild failed; reboot required afterwards) and write the verification stamp (root required)"
 		case !stampOK(in):
 			plan.Summary = "verify the TPM2 LUKS token and update the verification stamp (root required; may refresh a stale token and prompt for the LUKS passphrase)"
 		}
@@ -673,12 +707,13 @@ func rootPlan(ctx context.Context, env *engine.Env, in *inspected) (engine.Plan,
 		return engine.Plan{}, err
 	}
 	cfgChanged := !in.DropInOK || !in.CmdlineOK
+	needsRebuild := cfgChanged || rebootPending(in)
 
 	changes := configActions(in)
 	if !ts.OK {
 		changes = append(changes, actionRefresh(in, ts.Reason))
 	}
-	if !stampOK(in) || cfgChanged {
+	if !stampOK(in) || needsRebuild {
 		changes = append(changes, actionStatusStamp(in))
 	}
 
@@ -693,6 +728,8 @@ func rootPlan(ctx context.Context, env *engine.Env, in *inspected) (engine.Plan,
 		parts := make([]string, 0, 3)
 		if cfgChanged {
 			parts = append(parts, "configure TPM2 boot files and rebuild "+in.cfg.kernelPackage()+" (reboot required)")
+		} else if rebootPending(in) {
+			parts = append(parts, "retry the pending boot rebuild of "+in.cfg.kernelPackage()+" (reboot required afterwards)")
 		}
 		if !ts.OK {
 			parts = append(parts, "refresh the TPM2 LUKS token")
@@ -789,9 +826,11 @@ func writeStatus(cfg Config, status Status) error {
 	return nil
 }
 
-// Apply writes/updates boot config with backups, rebuilds signed boot entries
-// when config changed, verifies or refreshes the TPM2 token interactively,
-// and only then writes the world-readable status stamp.
+// Apply writes/updates boot config with backups, persists the pending-rebuild
+// flag, rebuilds signed boot entries when config changed (or a previous
+// rebuild is still pending), verifies or refreshes the TPM2 token
+// interactively, and only then writes the final world-readable status stamp
+// (which clears the pending flag).
 func (s *Step) Apply(ctx context.Context, env *engine.Env, _ engine.Plan) (engine.ApplyOutcome, error) {
 	in, err := s.inspectBase()
 	if err != nil {
@@ -814,12 +853,13 @@ func (s *Step) Apply(ctx context.Context, env *engine.Env, _ engine.Plan) (engin
 	}
 
 	cfgChanged := !in.DropInOK || !in.CmdlineOK
+	needsRebuild := cfgChanged || rebootPending(in)
 
 	ts, err := inspectToken(ctx, env, in)
 	if err != nil {
 		return engine.ApplyOutcome{}, err
 	}
-	if !cfgChanged && ts.OK && stampOK(in) {
+	if !needsRebuild && ts.OK && stampOK(in) {
 		return engine.ApplyOutcome{Message: "already satisfied; nothing to do"}, nil
 	}
 
@@ -863,7 +903,23 @@ func (s *Step) Apply(ctx context.Context, env *engine.Env, _ engine.Plan) (engin
 		applied = append(applied, actionCmdline(in))
 	}
 
-	if cfgChanged {
+	if needsRebuild {
+		// Persist the pending flag before rebuilding: if the rebuild (or
+		// this process) fails, the next run still sees it and retries the
+		// rebuild even though the boot files already match. It is cleared
+		// only by the final stamp after a successful rebuild.
+		pendingStatus := Status{
+			BootID:         in.BootID,
+			LuksUUID:       in.UUID,
+			Verified:       stampVerified(in),
+			TPM2PCRs:       in.cfg.pcrs(),
+			RebootRequired: true,
+			RebuildPending: true,
+			VerifiedAt:     time.Now().UTC().Format(time.RFC3339),
+		}
+		if err := writeStatus(in.cfg, pendingStatus); err != nil {
+			return outcome, fmt.Errorf("persist pending boot rebuild: %w", err)
+		}
 		env.Log("rebuilding boot entries with omarchy boot rebuild %s", in.cfg.kernelPackage())
 		rebuild, err := env.Runner.Run(ctx, "omarchy", "boot", "rebuild", in.cfg.kernelPackage())
 		if err != nil {
@@ -918,7 +974,7 @@ func (s *Step) Apply(ctx context.Context, env *engine.Env, _ engine.Plan) (engin
 		LuksUUID:       in.UUID,
 		Verified:       true,
 		TPM2PCRs:       in.cfg.pcrs(),
-		RebootRequired: cfgChanged,
+		RebootRequired: needsRebuild,
 		VerifiedAt:     time.Now().UTC().Format(time.RFC3339),
 	}
 	if err := writeStatus(in.cfg, status); err != nil {
@@ -929,9 +985,9 @@ func (s *Step) Apply(ctx context.Context, env *engine.Env, _ engine.Plan) (engin
 
 	outcome.Applied = applied
 	switch {
-	case cfgChanged && tokenRefreshed:
+	case needsRebuild && tokenRefreshed:
 		outcome.Message = "updated TPM2 boot configuration, refreshed and verified the TPM2 LUKS token; reboot required to use the updated signed boot entries"
-	case cfgChanged:
+	case needsRebuild:
 		outcome.Message = "updated TPM2 boot configuration and verified the TPM2 LUKS token; reboot required to use the updated signed boot entries"
 	case tokenRefreshed:
 		outcome.Message = "refreshed and verified the TPM2 LUKS token; status stamp updated"
@@ -959,6 +1015,10 @@ func (s *Step) Verify(ctx context.Context, env *engine.Env) (engine.VerifyResult
 	if !in.CmdlineOK {
 		problems = append(problems, fmt.Sprintf("kernel cmdline missing rd.luks.name=%s=root or rd.luks.options=%s=discard,no-read-workqueue,tpm2-device=auto: %s", in.UUID, in.UUID, in.CmdlinePath))
 	}
+	if rebootPending(in) {
+		cmd := engine.ShellJoin(append([]string{"sudo"}, in.cfg.rootArgv()...))
+		problems = append(problems, fmt.Sprintf("boot rebuild pending: %s has rebuild_pending set (a previous rebuild failed); run: %s", in.StatusPath, cmd))
+	}
 
 	if env.IsRoot {
 		ts, err := inspectToken(ctx, env, in)
@@ -968,7 +1028,7 @@ func (s *Step) Verify(ctx context.Context, env *engine.Env) (engine.VerifyResult
 		if !ts.OK {
 			problems = append(problems, ts.Reason)
 		}
-	} else if !stampOK(in) {
+	} else if !stampOK(in) && !rebootPending(in) {
 		cmd := engine.ShellJoin(append([]string{"sudo"}, in.cfg.rootArgv()...))
 		if in.Stamp == nil {
 			problems = append(problems, fmt.Sprintf("TPM verification status missing: %s (run: %s)", in.StatusPath, cmd))

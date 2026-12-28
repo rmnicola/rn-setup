@@ -664,19 +664,46 @@ func TestFailedRefreshDoesNotWriteStatusStamp(t *testing.T) {
 }
 
 func TestApplyCommandFailureAndErrors(t *testing.T) {
-	t.Run("rebuild failure aborts before enroll", func(t *testing.T) {
+	t.Run("rebuild failure aborts before enroll and stays pending", func(t *testing.T) {
 		f := newFixture(t)
 		f.runner.enrollEffective = true
 		f.runner.rebuildResult = &engine.CmdResult{ExitCode: 1, Stderr: "bootctl failed"}
-		_, err := stepFor(f).Apply(context.Background(), f.env(true), engine.Plan{})
+		step := stepFor(f)
+		_, err := step.Apply(context.Background(), f.env(true), engine.Plan{})
 		if err == nil || !strings.Contains(err.Error(), "bootctl failed") {
 			t.Fatalf("error = %v", err)
 		}
 		if len(f.runner.callsFor("systemd-cryptenroll")) != 0 {
 			t.Errorf("must not enroll when rebuild failed")
 		}
-		if _, statErr := os.Stat(f.statusPath()); !os.IsNotExist(statErr) {
-			t.Errorf("status stamp written despite failure")
+		// The pending flag is persisted before the rebuild, so the next run
+		// retries it even though the boot files now match.
+		st := f.readStatus()
+		if !st.RebuildPending || st.Verified {
+			t.Errorf("status = %+v, want rebuild_pending and not verified", st)
+		}
+		plan, err := step.Plan(context.Background(), f.env(false))
+		if err != nil || plan.Status != engine.StatePending || !containsKind(plan.Changes, "boot_rebuild") {
+			t.Errorf("non-root plan after failed rebuild = %+v, %v; want boot_rebuild pending", plan, err)
+		}
+		if v, _ := step.Verify(context.Background(), f.env(false)); v.OK || !strings.Contains(strings.Join(v.Problems, " "), "rebuild pending") {
+			t.Errorf("verify after failed rebuild = %+v, want rebuild pending problem", v)
+		}
+
+		// Retry: rebuild succeeds now, the flag clears and the token enrolls.
+		f.runner.rebuildResult = nil
+		if _, err := step.Apply(context.Background(), f.env(true), engine.Plan{}); err != nil {
+			t.Fatalf("retry apply: %v", err)
+		}
+		if f.runner.rebuildCalls != 2 {
+			t.Errorf("rebuild calls = %d, want 2 (failed attempt + retry)", f.runner.rebuildCalls)
+		}
+		st = f.readStatus()
+		if st.RebuildPending || !st.Verified || !st.RebootRequired {
+			t.Errorf("status after retry = %+v, want verified, reboot required, no pending rebuild", st)
+		}
+		if plan, _ := step.Plan(context.Background(), f.env(false)); plan.Status != engine.StateSatisfied {
+			t.Errorf("plan after retry = %+v, want satisfied", plan)
 		}
 	})
 
