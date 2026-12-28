@@ -50,6 +50,8 @@ type Seed struct {
 func defaultSeeds() []Seed {
 	return []Seed{
 		{Source: "omarchy/shell.json", Target: ".config/omarchy/shell.json"},
+		{Source: "omarchy-plume/settings.json", Target: ".local/state/omarchy-plume/settings.json"},
+		{Source: "omarchy-plume/looks.json", Target: ".local/state/omarchy-plume/looks.json"},
 	}
 }
 

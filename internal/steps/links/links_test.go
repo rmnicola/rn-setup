@@ -108,7 +108,7 @@ func kinds(actions []engine.Action) []string {
 func TestFreshLinkAndIdempotentRerun(t *testing.T) {
 	f := newFixture(t, manifest)
 	p := f.plan()
-	if p.Status != engine.StatePending || p.RequiresRoot || !reflect.DeepEqual(kinds(p.Changes), []string{"link", "link", "seed_copy"}) {
+	if p.Status != engine.StatePending || p.RequiresRoot || !reflect.DeepEqual(kinds(p.Changes), []string{"link", "link", "seed_copy", "seed_copy", "seed_copy"}) {
 		t.Fatalf("unexpected plan: %+v", p)
 	}
 	if entries, _ := os.ReadDir(f.home); len(entries) != 0 {
@@ -154,7 +154,7 @@ func TestCollisionsAreBackedUp(t *testing.T) {
 	f.write(filepath.Join(f.home, ".config/zsh/custom"), "my zsh")
 
 	p := f.plan()
-	if !reflect.DeepEqual(kinds(p.Changes), []string{"backup", "link", "backup", "link", "seed_copy"}) {
+	if !reflect.DeepEqual(kinds(p.Changes), []string{"backup", "link", "backup", "link", "seed_copy", "seed_copy", "seed_copy"}) {
 		t.Fatalf("unexpected changes: %+v", p.Changes)
 	}
 	f.apply()
@@ -271,14 +271,18 @@ func TestDotfilesDirFromEnvironmentAndDefault(t *testing.T) {
 	f := newFixture(t, manifest)
 	f.step = New()
 	t.Setenv(DotfilesEnv, f.dotfiles)
-	if p := f.plan(); len(p.Changes) != 3 {
+	if p := f.plan(); len(p.Changes) != 5 {
 		t.Fatalf("env checkout plan = %+v", p)
 	}
 	t.Setenv(DotfilesEnv, "")
 	f.write(filepath.Join(f.home, DefaultDotfilesRelative, ManifestName), "# empty\n")
 	f.write(filepath.Join(f.home, DefaultDotfilesRelative, "config/omarchy/shell.json"), "{}\n")
-	// A regular live seed file counts as satisfied even on an empty manifest.
+	f.write(filepath.Join(f.home, DefaultDotfilesRelative, "config/omarchy-plume/settings.json"), "{}\n")
+	f.write(filepath.Join(f.home, DefaultDotfilesRelative, "config/omarchy-plume/looks.json"), "{}\n")
+	// Regular live seed files count as satisfied even on an empty manifest.
 	f.write(filepath.Join(f.home, ".config/omarchy/shell.json"), "{}\n")
+	f.write(filepath.Join(f.home, ".local/state/omarchy-plume/settings.json"), "{}\n")
+	f.write(filepath.Join(f.home, ".local/state/omarchy-plume/looks.json"), "{}\n")
 	if p := f.plan(); p.Status != engine.StateSatisfied {
 		t.Fatalf("default checkout plan = %+v", p)
 	}
@@ -291,12 +295,33 @@ func TestVerifyReportsMissingAndWrong(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v.OK || len(v.Problems) != 3 || !strings.Contains(v.Problems[0], "link missing: ~/.config/foot/foot.ini") || !strings.Contains(v.Problems[1], "link wrong: ~/.config/zsh") || !strings.Contains(v.Problems[2], "seed missing: ~/.config/omarchy/shell.json") {
+	if v.OK || len(v.Problems) != 5 || !strings.Contains(v.Problems[0], "link missing: ~/.config/foot/foot.ini") || !strings.Contains(v.Problems[1], "link wrong: ~/.config/zsh") || !strings.Contains(v.Problems[2], "seed missing: ~/.config/omarchy/shell.json") || !strings.Contains(v.Problems[3], "seed missing: ~/.local/state/omarchy-plume/settings.json") || !strings.Contains(v.Problems[4], "seed missing: ~/.local/state/omarchy-plume/looks.json") {
 		t.Fatalf("verify = %+v", v)
 	}
 	f.apply()
 	if v, err = f.step.Verify(context.Background(), f.env); err != nil || !v.OK {
 		t.Fatalf("verify after apply = %+v, %v", v, err)
+	}
+}
+
+func TestPlumeSeedsCopiedOnlyWhenAbsent(t *testing.T) {
+	f := newFixture(t, manifest)
+	settings := filepath.Join(f.home, ".local/state/omarchy-plume/settings.json")
+	looks := filepath.Join(f.home, ".local/state/omarchy-plume/looks.json")
+	f.apply()
+	if got := f.read(settings); got != "{\"plume\":true}\n" {
+		t.Fatalf("plume settings seed = %q", got)
+	}
+	if got := f.read(looks); got != "{\"looks\":true}\n" {
+		t.Fatalf("plume looks seed = %q", got)
+	}
+	// The live state dir belongs to Plume: edits are kept, never reseeded.
+	f.write(settings, "{\"edited\":true}\n")
+	if res := f.apply(); res.Status != "satisfied" {
+		t.Fatalf("re-apply = %+v, want satisfied", res)
+	}
+	if got := f.read(settings); !strings.Contains(got, "edited") {
+		t.Fatalf("live plume settings overwritten: %q", got)
 	}
 }
 
