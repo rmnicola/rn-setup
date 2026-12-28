@@ -31,6 +31,9 @@ func newFixture(t *testing.T, manifest string) *fixture {
 	f.write(filepath.Join(f.dotfiles, ManifestName), manifest)
 	f.write(filepath.Join(f.dotfiles, "config/foot/foot.ini"), "versioned foot")
 	f.write(filepath.Join(f.dotfiles, "config/zsh/.zshrc"), "versioned zsh")
+	f.write(filepath.Join(f.dotfiles, "config/omarchy/shell.json"), "{\"seed\":true}\n")
+	f.write(filepath.Join(f.dotfiles, "config/omarchy-plume/settings.json"), "{\"plume\":true}\n")
+	f.write(filepath.Join(f.dotfiles, "config/omarchy-plume/looks.json"), "{\"looks\":true}\n")
 	if err := os.MkdirAll(f.home, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +108,7 @@ func kinds(actions []engine.Action) []string {
 func TestFreshLinkAndIdempotentRerun(t *testing.T) {
 	f := newFixture(t, manifest)
 	p := f.plan()
-	if p.Status != engine.StatePending || p.RequiresRoot || !reflect.DeepEqual(kinds(p.Changes), []string{"link", "link"}) {
+	if p.Status != engine.StatePending || p.RequiresRoot || !reflect.DeepEqual(kinds(p.Changes), []string{"link", "link", "seed_copy"}) {
 		t.Fatalf("unexpected plan: %+v", p)
 	}
 	if entries, _ := os.ReadDir(f.home); len(entries) != 0 {
@@ -151,7 +154,7 @@ func TestCollisionsAreBackedUp(t *testing.T) {
 	f.write(filepath.Join(f.home, ".config/zsh/custom"), "my zsh")
 
 	p := f.plan()
-	if !reflect.DeepEqual(kinds(p.Changes), []string{"backup", "link", "backup", "link"}) {
+	if !reflect.DeepEqual(kinds(p.Changes), []string{"backup", "link", "backup", "link", "seed_copy"}) {
 		t.Fatalf("unexpected changes: %+v", p.Changes)
 	}
 	f.apply()
@@ -268,11 +271,14 @@ func TestDotfilesDirFromEnvironmentAndDefault(t *testing.T) {
 	f := newFixture(t, manifest)
 	f.step = New()
 	t.Setenv(DotfilesEnv, f.dotfiles)
-	if p := f.plan(); len(p.Changes) != 2 {
+	if p := f.plan(); len(p.Changes) != 3 {
 		t.Fatalf("env checkout plan = %+v", p)
 	}
 	t.Setenv(DotfilesEnv, "")
 	f.write(filepath.Join(f.home, DefaultDotfilesRelative, ManifestName), "# empty\n")
+	f.write(filepath.Join(f.home, DefaultDotfilesRelative, "config/omarchy/shell.json"), "{}\n")
+	// A regular live seed file counts as satisfied even on an empty manifest.
+	f.write(filepath.Join(f.home, ".config/omarchy/shell.json"), "{}\n")
 	if p := f.plan(); p.Status != engine.StateSatisfied {
 		t.Fatalf("default checkout plan = %+v", p)
 	}
@@ -285,12 +291,87 @@ func TestVerifyReportsMissingAndWrong(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v.OK || len(v.Problems) != 2 || !strings.Contains(v.Problems[0], "link missing: ~/.config/foot/foot.ini") || !strings.Contains(v.Problems[1], "link wrong: ~/.config/zsh") {
+	if v.OK || len(v.Problems) != 3 || !strings.Contains(v.Problems[0], "link missing: ~/.config/foot/foot.ini") || !strings.Contains(v.Problems[1], "link wrong: ~/.config/zsh") || !strings.Contains(v.Problems[2], "seed missing: ~/.config/omarchy/shell.json") {
 		t.Fatalf("verify = %+v", v)
 	}
 	f.apply()
 	if v, err = f.step.Verify(context.Background(), f.env); err != nil || !v.OK {
 		t.Fatalf("verify after apply = %+v, %v", v, err)
+	}
+}
+
+func TestShellSeedCopiedOnlyWhenAbsent(t *testing.T) {
+	f := newFixture(t, manifest)
+	target := filepath.Join(f.home, ".config/omarchy/shell.json")
+	f.apply()
+	info, err := os.Lstat(target)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		t.Fatalf("seed must be a regular copy, mode = %v, err = %v", info.Mode(), err)
+	}
+	if got := f.read(target); got != "{\"seed\":true}\n" {
+		t.Fatalf("seed content = %q", got)
+	}
+	// A live writer (Gravity/bar/clock) edits the file: divergence is kept,
+	// satisfies plan/verify and is never restored from the seed.
+	f.write(target, "{\"edited-by-live-writer\":true}\n")
+	if p := f.plan(); !reflect.DeepEqual(kinds(p.Changes), []string{}) {
+		t.Fatalf("plan after live edit = %+v, want no changes", p)
+	}
+	if res := f.apply(); res.Status != "satisfied" {
+		t.Fatalf("re-apply = %+v, want satisfied", res)
+	}
+	if got := f.read(target); !strings.Contains(got, "edited-by-live-writer") {
+		t.Fatalf("live edit overwritten: %q", got)
+	}
+}
+
+func TestShellSeedLegacySymlinkBecomesCopy(t *testing.T) {
+	f := newFixture(t, manifest)
+	target := filepath.Join(f.home, ".config/omarchy/shell.json")
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(f.dotfiles, "config/omarchy/shell.json")
+	if err := os.Symlink(source, target); err != nil {
+		t.Fatal(err)
+	}
+	v, err := f.step.Verify(context.Background(), f.env)
+	if err != nil || v.OK {
+		t.Fatalf("legacy link must not verify ok: %+v, %v", v, err)
+	}
+	f.apply()
+	info, err := os.Lstat(target)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		t.Fatalf("converted seed must be regular, mode = %v, err = %v", info.Mode(), err)
+	}
+	if got := f.read(target); got != "{\"seed\":true}\n" {
+		t.Fatalf("converted content = %q", got)
+	}
+	backup := filepath.Join(f.home, BackupsRelative, "20261222-101112/.config/omarchy/shell.json")
+	dest, err := os.Readlink(backup)
+	if err != nil || dest != source {
+		t.Fatalf("legacy link backup = %q, %v", dest, err)
+	}
+}
+
+func TestSeedWrongTypeIsRefusedWithoutChanges(t *testing.T) {
+	f := newFixture(t, manifest)
+	target := filepath.Join(f.home, ".config/omarchy/shell.json")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	v, err := f.step.Verify(context.Background(), f.env)
+	if err != nil || v.OK || !strings.Contains(strings.Join(v.Problems, "\n"), "seed target wrong") {
+		t.Fatalf("verify = %+v, %v", v, err)
+	}
+	if _, err := f.step.Apply(context.Background(), f.env, engine.Plan{}); err == nil || !strings.Contains(err.Error(), "never overwritten silently") {
+		t.Fatalf("apply error = %v", err)
+	}
+	if entries, _ := os.ReadDir(f.home); len(entries) != 1 || entries[0].Name() != ".config" {
+		t.Fatalf("refused apply must not create links: %v", entries)
+	}
+	if info, err := os.Stat(target); err != nil || !info.IsDir() {
+		t.Fatalf("directory target changed: %v, %v", info, err)
 	}
 }
 

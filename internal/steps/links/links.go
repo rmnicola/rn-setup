@@ -2,7 +2,10 @@
 // <dotfiles>/links.manifest becomes $HOME/<target> -> <dotfiles>/config/<source>,
 // moving anything already at the target into a timestamped backup directory.
 //
-// Behavior mirrors setup/modules/links.sh in rmnicola/Dotfiles.
+// A few files are copy-seeds instead of links (see Seed): they are copied
+// only when the target is absent and never overwritten afterwards, because
+// legitimate writers own the live file. Behavior mirrors
+// setup/modules/links.sh in rmnicola/Dotfiles for the link entries.
 package links
 
 import (
@@ -33,10 +36,35 @@ const (
 	timestampLayout = "20060102-150405"
 )
 
+// Seed is one copy-if-absent file: Source relative to <dotfiles>/config,
+// Target relative to $HOME (both slash paths). Unlike a manifest link the
+// target is a regular copy owned by its live writers: it is created from
+// the versioned seed only when absent, and a divergent live file (edited
+// by Gravity, the bar, the clock, ...) is left satisfied, never restored.
+type Seed struct {
+	Source string
+	Target string
+}
+
+// defaultSeeds are the copy-seed files of the Dotfiles checkout.
+func defaultSeeds() []Seed {
+	return []Seed{
+		{Source: "omarchy/shell.json", Target: ".config/omarchy/shell.json"},
+	}
+}
+
 // Config contains injectable paths and clock for tests/machines.
 type Config struct {
 	DotfilesDir string           // default $DOTFILES_DIR or ~/Documents/Dotfiles
 	Now         func() time.Time // default time.Now
+	Seeds       []Seed           // default defaultSeeds()
+}
+
+func (c Config) seeds() []Seed {
+	if c.Seeds != nil {
+		return c.Seeds
+	}
+	return defaultSeeds()
 }
 
 func (c Config) dotfilesDir(env *engine.Env) (string, error) {
@@ -86,7 +114,7 @@ func (s *Step) Title() string { return "Link dotfiles" }
 // Destructive is false because replaced targets are moved to a backup.
 func (s *Step) Destructive() bool { return false }
 func (s *Step) Description() string {
-	return "Symlink every links.manifest entry of the Dotfiles checkout into $HOME, moving existing files to ~/" + BackupsRelative + "/<timestamp>/ first."
+	return "Symlink every links.manifest entry of the Dotfiles checkout into $HOME, moving existing files to ~/" + BackupsRelative + "/<timestamp>/ first; copy seed files (e.g. omarchy shell.json) only when the live target is absent, never overwriting it."
 }
 
 // Entry is one parsed manifest line.
@@ -142,19 +170,68 @@ type link struct {
 	state  linkState
 }
 
-func (s *Step) inspect(env *engine.Env) ([]link, error) {
+type seedState int
+
+const (
+	seedOK seedState = iota
+	seedMissing
+	// seedLegacyLink is a symlink to the seed source, left over from when
+	// the file was a manifest link: it still works until a writer replaces
+	// it atomically, so Apply converts it to a regular copy (backing the
+	// link up) and Verify reports it.
+	seedLegacyLink
+	// seedWrong is anything else (a directory, a symlink elsewhere, a
+	// non-regular file): Apply refuses to touch it so a human resolves it.
+	seedWrong
+)
+
+type seedFile struct {
+	Seed
+	source string
+	target string
+	state  seedState
+}
+
+func inspectSeedTarget(source, target string) (seedState, error) {
+	info, err := os.Lstat(target)
+	if os.IsNotExist(err) {
+		return seedMissing, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("inspect seed target: %w", err)
+	}
+	switch {
+	case info.Mode()&os.ModeSymlink != 0:
+		dest, err := os.Readlink(target)
+		if err != nil {
+			return 0, fmt.Errorf("read seed target link: %w", err)
+		}
+		if dest == source {
+			return seedLegacyLink, nil
+		}
+		return seedWrong, nil
+	case info.Mode().IsRegular():
+		// Content is deliberately not compared: the live file belongs to
+		// its writers and legitimately diverges from the seed.
+		return seedOK, nil
+	default:
+		return seedWrong, nil
+	}
+}
+
+func (s *Step) inspect(env *engine.Env) ([]link, []seedFile, error) {
 	dotfiles, err := s.cfg.dotfilesDir(env)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	manifest := filepath.Join(dotfiles, ManifestName)
 	data, err := os.ReadFile(manifest)
 	if err != nil {
-		return nil, fmt.Errorf("read links manifest: %w", err)
+		return nil, nil, fmt.Errorf("read links manifest: %w", err)
 	}
 	entries, err := parseManifest(string(data))
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", manifest, err)
+		return nil, nil, fmt.Errorf("%s: %w", manifest, err)
 	}
 
 	links := make([]link, 0, len(entries))
@@ -165,17 +242,36 @@ func (s *Step) inspect(env *engine.Env) ([]link, error) {
 			target: filepath.Join(env.Home, entry.Target),
 		}
 		if _, err := os.Lstat(l.source); err != nil {
-			return nil, fmt.Errorf("manifest source unavailable: %w", err)
+			return nil, nil, fmt.Errorf("manifest source unavailable: %w", err)
 		}
 		if err := checkParent(l.target, dotfiles); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if l.state, err = inspectTarget(l.source, l.target); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		links = append(links, l)
 	}
-	return links, nil
+
+	seeds := make([]seedFile, 0)
+	for _, entry := range s.cfg.seeds() {
+		sd := seedFile{
+			Seed:   entry,
+			source: filepath.Join(dotfiles, "config", filepath.FromSlash(entry.Source)),
+			target: filepath.Join(env.Home, filepath.FromSlash(entry.Target)),
+		}
+		if _, err := os.Lstat(sd.source); err != nil {
+			return nil, nil, fmt.Errorf("seed source unavailable: %w", err)
+		}
+		if err := checkParent(sd.target, dotfiles); err != nil {
+			return nil, nil, err
+		}
+		if sd.state, err = inspectSeedTarget(sd.source, sd.target); err != nil {
+			return nil, nil, err
+		}
+		seeds = append(seeds, sd)
+	}
+	return links, seeds, nil
 }
 
 // checkParent rejects targets whose parent directory already resolves into the
@@ -230,6 +326,14 @@ func linkAction(l link) engine.Action {
 	}
 }
 
+func seedAction(sd seedFile) engine.Action {
+	return engine.Action{
+		Kind:        "seed_copy",
+		Target:      sd.target,
+		Description: fmt.Sprintf("copy seed ~/%s from %s (only because the live file is absent; later edits by its writers are kept)", sd.Target, sd.source),
+	}
+}
+
 func count(links []link) (pending, collisions int) {
 	for _, l := range links {
 		if l.state != linkOK {
@@ -242,21 +346,36 @@ func count(links []link) (pending, collisions int) {
 	return pending, collisions
 }
 
-// Plan compares every manifest entry with $HOME without mutating.
+func seedCount(seeds []seedFile) (pending, wrong int) {
+	for _, sd := range seeds {
+		switch sd.state {
+		case seedMissing, seedLegacyLink:
+			pending++
+		case seedWrong:
+			wrong++
+		}
+	}
+	return pending, wrong
+}
+
+// Plan compares every manifest entry and seed file with $HOME without
+// mutating. A seed target of the wrong type is reported as a pending
+// seed_copy action; Apply refuses it instead of overwriting silently.
 func (s *Step) Plan(_ context.Context, env *engine.Env) (engine.Plan, error) {
-	links, err := s.inspect(env)
+	links, seeds, err := s.inspect(env)
 	if err != nil {
 		return engine.Plan{}, err
 	}
 	pending, collisions := count(links)
-	if pending == 0 {
+	seedPending, seedWrongCount := seedCount(seeds)
+	if pending == 0 && seedPending == 0 && seedWrongCount == 0 {
 		return engine.Plan{
 			Status:  engine.StateSatisfied,
 			Summary: fmt.Sprintf("all %d dotfiles link(s) already in place", len(links)),
 			Changes: []engine.Action{},
 		}, nil
 	}
-	changes := make([]engine.Action, 0, pending+collisions)
+	changes := make([]engine.Action, 0, pending+collisions+seedPending+seedWrongCount)
 	for _, l := range links {
 		if l.state == linkCollision {
 			changes = append(changes, backupAction(l, "~/"+BackupsRelative+"/<timestamp>/"+l.Target))
@@ -265,13 +384,28 @@ func (s *Step) Plan(_ context.Context, env *engine.Env) (engine.Plan, error) {
 			changes = append(changes, linkAction(l))
 		}
 	}
-	summary := fmt.Sprintf("create %d link(s)", pending)
-	if collisions > 0 {
-		summary += fmt.Sprintf(", backing up %d existing target(s)", collisions)
+	for _, sd := range seeds {
+		if sd.state == seedMissing || sd.state == seedLegacyLink || sd.state == seedWrong {
+			changes = append(changes, seedAction(sd))
+		}
+	}
+	parts := make([]string, 0, 3)
+	if pending > 0 {
+		part := fmt.Sprintf("create %d link(s)", pending)
+		if collisions > 0 {
+			part += fmt.Sprintf(", backing up %d existing target(s)", collisions)
+		}
+		parts = append(parts, part)
+	}
+	if seedPending > 0 {
+		parts = append(parts, fmt.Sprintf("copy %d seed file(s) that are absent", seedPending))
+	}
+	if seedWrongCount > 0 {
+		parts = append(parts, fmt.Sprintf("%d seed target(s) need manual resolution", seedWrongCount))
 	}
 	return engine.Plan{
 		Status:  engine.StatePending,
-		Summary: summary,
+		Summary: strings.Join(parts, "; "),
 		Changes: changes,
 	}, nil
 }
@@ -292,14 +426,55 @@ func (s *Step) newBackupDir(env *engine.Env) (string, error) {
 	}
 }
 
-// Apply re-inspects the machine, then backs up collisions and creates links.
+func copySeed(source, target string) error {
+	data, err := os.ReadFile(source)
+	if err != nil {
+		return fmt.Errorf("read seed %s: %w", source, err)
+	}
+	dir := filepath.Dir(target)
+	tmp, err := os.CreateTemp(dir, ".rn-setup-seed-*")
+	if err != nil {
+		return fmt.Errorf("create temp seed copy in %s: %w", dir, err)
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("chmod temp seed copy: %w", err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write temp seed copy: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync temp seed copy: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close temp seed copy: %w", err)
+	}
+	if err := os.Rename(tmpName, target); err != nil {
+		return fmt.Errorf("install seed copy %s: %w", target, err)
+	}
+	return nil
+}
+
+// Apply re-inspects the machine, then backs up collisions and creates links,
+// then copies any absent seed files. A seed target of the wrong type aborts
+// before anything is changed.
 func (s *Step) Apply(_ context.Context, env *engine.Env, _ engine.Plan) (engine.ApplyOutcome, error) {
-	links, err := s.inspect(env)
+	links, seeds, err := s.inspect(env)
 	if err != nil {
 		return engine.ApplyOutcome{}, err
 	}
+	for _, sd := range seeds {
+		if sd.state == seedWrong {
+			return engine.ApplyOutcome{}, fmt.Errorf("seed target ~/%s exists but is not a regular file (directory or symlink elsewhere); resolve it by hand, the seed is never overwritten silently", sd.Target)
+		}
+	}
 	pending, collisions := count(links)
-	if pending == 0 {
+	seedPending, _ := seedCount(seeds)
+	if pending == 0 && seedPending == 0 {
 		return engine.ApplyOutcome{Message: "already satisfied; nothing to do"}, nil
 	}
 	if env.IsRoot {
@@ -342,16 +517,49 @@ func (s *Step) Apply(_ context.Context, env *engine.Env, _ engine.Plan) (engine.
 		env.Log("linked ~/%s -> %s", l.Target, l.source)
 		outcome.Applied = append(outcome.Applied, linkAction(l))
 	}
+	for _, sd := range seeds {
+		if sd.state == seedOK {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(sd.target), 0o755); err != nil {
+			return outcome, fmt.Errorf("create parent directory: %w", err)
+		}
+		if sd.state == seedLegacyLink {
+			backup := filepath.Join(backupDir, filepath.FromSlash(sd.Target))
+			if err := os.MkdirAll(filepath.Dir(backup), 0o755); err != nil {
+				return outcome, fmt.Errorf("create backup directory: %w", err)
+			}
+			if err := os.Rename(sd.target, backup); err != nil {
+				return outcome, fmt.Errorf("back up legacy seed link: %w", err)
+			}
+			env.Log("backed up legacy seed link ~/%s to %s", sd.Target, backup)
+			if err := copySeed(sd.source, sd.target); err != nil {
+				if restoreErr := os.Rename(backup, sd.target); restoreErr != nil {
+					return outcome, errors.Join(err, fmt.Errorf("restore legacy seed link: %w", restoreErr))
+				}
+				return outcome, err
+			}
+		} else if err := copySeed(sd.source, sd.target); err != nil {
+			return outcome, err
+		}
+		env.Log("copied seed ~/%s from %s", sd.Target, sd.source)
+		outcome.Applied = append(outcome.Applied, seedAction(sd))
+	}
 	outcome.Message = fmt.Sprintf("created %d link(s)", pending)
+	if seedPending > 0 {
+		outcome.Message += fmt.Sprintf("; copied %d seed file(s)", seedPending)
+	}
 	if collisions > 0 {
 		outcome.Message += fmt.Sprintf("; backed up %d existing target(s) to %s", collisions, backupDir)
 	}
 	return outcome, nil
 }
 
-// Verify reports every missing or wrong link.
+// Verify reports every missing or wrong link and every seed that is absent,
+// still a legacy link, or of the wrong type. A regular seed file verifies
+// regardless of content: divergence from the seed is the live writers' work.
 func (s *Step) Verify(_ context.Context, env *engine.Env) (engine.VerifyResult, error) {
-	links, err := s.inspect(env)
+	links, seeds, err := s.inspect(env)
 	if err != nil {
 		return engine.VerifyResult{}, err
 	}
@@ -362,6 +570,16 @@ func (s *Step) Verify(_ context.Context, env *engine.Env) (engine.VerifyResult, 
 			problems = append(problems, fmt.Sprintf("link missing: ~/%s (expected -> %s)", l.Target, l.source))
 		case linkCollision:
 			problems = append(problems, fmt.Sprintf("link wrong: ~/%s (expected -> %s)", l.Target, l.source))
+		}
+	}
+	for _, sd := range seeds {
+		switch sd.state {
+		case seedMissing:
+			problems = append(problems, fmt.Sprintf("seed missing: ~/%s (expected a copy of %s, never a link)", sd.Target, sd.source))
+		case seedLegacyLink:
+			problems = append(problems, fmt.Sprintf("seed is a legacy link: ~/%s -> %s (re-run apply to convert it to a regular copy)", sd.Target, sd.source))
+		case seedWrong:
+			problems = append(problems, fmt.Sprintf("seed target wrong: ~/%s is not a regular file; resolve it by hand (the seed is never overwritten silently)", sd.Target))
 		}
 	}
 	return engine.VerifyResult{StepID: ID, OK: len(problems) == 0, Problems: problems}, nil
