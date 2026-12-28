@@ -81,7 +81,10 @@ func (s *Step) applyQuill(ctx context.Context, env *engine.Env, warn func(string
 		return nil, err
 	}
 	if st.lookupErr != nil {
-		return nil, st.lookupErr
+		// Same rule as rn-pad: an unreachable release lookup warns for
+		// this app only instead of aborting the remaining applications.
+		warn("could not determine the latest %s release: %v", quillLabel, st.lookupErr)
+		return nil, nil
 	}
 	if !st.pending {
 		return nil, nil

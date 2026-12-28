@@ -460,12 +460,20 @@ func TestRnPadLocalBuildIsKeptUntilANewerRelease(t *testing.T) {
 func TestOneBrokenReleaseDoesNotHoldBackTheOthers(t *testing.T) {
 	f := newFixture(t)
 	delete(f.github.releases, rnPadRepo)
-	_, err := f.apply()
-	if err == nil || !strings.Contains(err.Error(), "rn-pad:") {
-		t.Fatalf("err = %v", err)
+	delete(f.runner.installed, "zapfast-bin")
+	f.env.Interactive = true
+	out, err := f.step.Apply(context.Background(), f.env, engine.Plan{})
+	if err != nil {
+		t.Fatalf("a lookup failure must warn, not fail the step: %v", err)
+	}
+	if !strings.Contains(out.Message, "warning: could not determine the latest rn-pad release") {
+		t.Fatalf("outcome = %+v, want the lookup warning", out)
 	}
 	if !isExecutable(f.bin("quill")) {
 		t.Error("quill was not installed")
+	}
+	if !f.runner.installed["zapfast-bin"] {
+		t.Error("the AUR install was held back by the rn-pad lookup failure")
 	}
 }
 
@@ -501,23 +509,37 @@ func TestRnPadRestartFailureIsAWarning(t *testing.T) {
 }
 
 func TestRnPadChecksumFailuresKeepInstalledBinary(t *testing.T) {
-	for name, tc := range map[string]struct{ checksum, want string }{
-		"mismatch": {sum("tampered") + "  " + rnPadAsset, "sha256 mismatch"},
-		"no entry": {"not a checksum", "has no entry"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := newFixture(t)
-			f.github.releases[rnPadRepo].assets[rnPadAsset+".sha256"] = tc.checksum
-			writeFile(t, f.bin("rn-pad"), "rn-pad v0", 0o755)
-			_, err := f.apply()
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("apply error = %v", err)
-			}
-			if readFile(t, f.bin("rn-pad")) != "rn-pad v0" {
-				t.Fatal("installed binary changed")
-			}
-		})
-	}
+	t.Run("downloaded mismatch is an error", func(t *testing.T) {
+		f := newFixture(t)
+		f.github.releases[rnPadRepo].assets[rnPadAsset+".sha256"] = sum("tampered") + "  " + rnPadAsset
+		writeFile(t, f.bin("rn-pad"), "rn-pad v0", 0o755)
+		_, err := f.apply()
+		if err == nil || !strings.Contains(err.Error(), "sha256 mismatch") {
+			t.Fatalf("apply error = %v", err)
+		}
+		if readFile(t, f.bin("rn-pad")) != "rn-pad v0" {
+			t.Fatal("installed binary changed")
+		}
+	})
+
+	t.Run("checksum metadata without entry is a lookup warning", func(t *testing.T) {
+		f := newFixture(t)
+		f.github.releases[rnPadRepo].assets[rnPadAsset+".sha256"] = "not a checksum"
+		writeFile(t, f.bin("rn-pad"), "rn-pad v0", 0o755)
+		out, err := f.step.Apply(context.Background(), f.env, engine.Plan{})
+		if err != nil {
+			t.Fatalf("apply error = %v", err)
+		}
+		if !strings.Contains(out.Message, "warning: could not determine the latest rn-pad release") || !strings.Contains(out.Message, "has no entry") {
+			t.Fatalf("outcome = %+v, want the lookup warning", out)
+		}
+		if readFile(t, f.bin("rn-pad")) != "rn-pad v0" {
+			t.Fatal("installed binary changed")
+		}
+		if f.github.downloads(rnPadAsset) != 0 {
+			t.Fatal("the asset must not be downloaded without a checksum entry")
+		}
+	})
 }
 
 func TestAURPackagesNeedATerminalAndComeLast(t *testing.T) {
@@ -574,7 +596,7 @@ func TestDictationWithoutTerminalIsManualRequired(t *testing.T) {
 	}
 }
 
-func TestOfflinePlanIsPendingAndApplyFails(t *testing.T) {
+func TestOfflinePlanIsPendingAndApplyWarns(t *testing.T) {
 	f := newFixture(t)
 	f.mustApply()
 	f.server.Close()
@@ -582,8 +604,11 @@ func TestOfflinePlanIsPendingAndApplyFails(t *testing.T) {
 	if len(p.Changes) != 2 || !strings.Contains(p.Changes[0].Description, "could not be determined") {
 		t.Fatalf("offline plan = %+v", p.Changes)
 	}
-	if _, err := f.apply(); err == nil || !strings.Contains(err.Error(), "look up latest release") {
-		t.Fatalf("offline apply error = %v", err)
+	// Both binaries are installed, so failed lookups are per-app warnings:
+	// apply succeeds (verify passes on the installed binaries).
+	res := f.mustApply()
+	if !strings.Contains(res.Message, "warning: could not determine the latest rn-pad release") || !strings.Contains(res.Message, "warning: could not determine the latest quill release") {
+		t.Fatalf("offline apply = %+v, want both lookup warnings", res)
 	}
 	v, err := f.step.Verify(context.Background(), f.env)
 	if err != nil || !v.OK {

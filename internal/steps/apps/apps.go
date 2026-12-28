@@ -599,10 +599,13 @@ func (s *Step) applyRnPad(ctx context.Context, env *engine.Env, warn func(string
 		return nil, err
 	}
 	if st.lookupErr != nil {
-		return nil, st.lookupErr
+		// An unreachable release lookup is a per-app warning, not a step
+		// failure: an installed rn-pad keeps working, enabling the service
+		// below still happens, and quill/AUR are not held back.
+		warn("could not determine the latest rn-pad release: %v", st.lookupErr)
 	}
 	applied := make([]engine.Action, 0, 3)
-	if st.pending {
+	if st.pending && st.lookupErr == nil {
 		env.Log("downloading rn-pad %s", st.tag)
 		file := filepath.Join(cacheDir(env, rnPadLabel), rnPadAsset)
 		sum, err := s.cfg.download(ctx, s.cfg.assetURL(rnPadRepo, st.tag, rnPadAsset), file)
@@ -625,7 +628,7 @@ func (s *Step) applyRnPad(ctx context.Context, env *engine.Env, warn func(string
 			applied = append(applied, serviceAction("service_enable", "enable", rnPadService))
 		}
 	}
-	if st.pending && st.hasService {
+	if st.pending && st.hasService && st.lookupErr == nil {
 		if err := run(ctx, env, "systemctl", "--user", "restart", rnPadService); err != nil {
 			warn("could not restart %s (run: systemctl --user restart %s): %v", rnPadService, rnPadService, err)
 		} else {
