@@ -451,12 +451,6 @@ func (s *Step) Apply(ctx context.Context, env *engine.Env, _ engine.Plan) (engin
 		warnings = append(warnings, w)
 	}
 
-	applied, err := applyDictation(ctx, env)
-	outcome.Applied = append(outcome.Applied, applied...)
-	if err != nil {
-		return outcome, err
-	}
-
 	theme, err := inspectTheme(env.Home)
 	if err != nil {
 		return outcome, err
@@ -473,7 +467,7 @@ func (s *Step) Apply(ctx context.Context, env *engine.Env, _ engine.Plan) (engin
 
 	// One unreachable release must not hold back the other applications.
 	var failures []error
-	applied, err = s.applyRnPad(ctx, env, warn)
+	applied, err := s.applyRnPad(ctx, env, warn)
 	outcome.Applied = append(outcome.Applied, applied...)
 	if err != nil {
 		failures = append(failures, fmt.Errorf("rn-pad: %w", err))
@@ -486,11 +480,27 @@ func (s *Step) Apply(ctx context.Context, env *engine.Env, _ engine.Plan) (engin
 	if err := errors.Join(failures...); err != nil {
 		return outcome, err
 	}
-	// Last, because it may have to wait for a person at a terminal.
+	// Dictation and the AUR may have to wait for a person at a terminal, so
+	// they run last: a manual_required from dictation is deferred until the
+	// AUR attempt, instead of holding back every other application.
+	applied, err = applyDictation(ctx, env)
+	outcome.Applied = append(outcome.Applied, applied...)
+	var deferred error
+	if err != nil {
+		var manual *engine.ManualRequiredError
+		if errors.As(err, &manual) {
+			deferred = err
+		} else {
+			return outcome, err
+		}
+	}
 	applied, err = applyAUR(ctx, env)
 	outcome.Applied = append(outcome.Applied, applied...)
 	if err != nil {
-		return outcome, err
+		return outcome, errors.Join(deferred, err)
+	}
+	if deferred != nil {
+		return outcome, deferred
 	}
 	outcome.Message = message(outcome.Applied, warnings)
 	return outcome, nil
@@ -508,11 +518,21 @@ func message(applied []engine.Action, warnings []string) string {
 }
 
 // applyDictation runs Omarchy's installer as the user: with the package
-// already present it needs no root, and it owns the shortcut setup.
+// already present it needs no root, and it owns the shortcut setup. Without
+// an interactive terminal it returns a typed manual_required (like the AUR
+// install) instead of running the installer half-blind or failing the whole
+// step with a generic error.
 func applyDictation(ctx context.Context, env *engine.Env) ([]engine.Action, error) {
 	selected, err := dictationSelected(env)
 	if err != nil || selected {
 		return nil, err
+	}
+	if !env.Interactive {
+		return nil, &engine.ManualRequiredError{
+			StepID: ID,
+			Reason: "setting up Superwhisper dictation runs the Omarchy installer, which needs a person at a terminal; the other applications are done",
+			Argv:   dictationArgv(),
+		}
 	}
 	if err := run(ctx, env, dictationArgv()...); err != nil {
 		return nil, err

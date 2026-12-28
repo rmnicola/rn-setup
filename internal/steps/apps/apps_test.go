@@ -515,6 +515,31 @@ func TestAURPackagesNeedATerminalAndComeLast(t *testing.T) {
 	}
 }
 
+func TestDictationWithoutTerminalIsManualRequired(t *testing.T) {
+	f := newFixture(t)
+	if err := os.Remove(filepath.Join(f.home, DictationRelative)); err != nil {
+		t.Fatal(err)
+	}
+	delete(f.runner.installed, "zapfast-bin")
+	_, err := f.apply()
+	var manual *engine.ManualRequiredError
+	if !errors.As(err, &manual) || manual.Command() != "omarchy install dictation superwhisper --background" {
+		t.Fatalf("err = %v, want manual_required with the dictation command", err)
+	}
+	if f.runner.count("omarchy install") != 0 {
+		t.Fatalf("dictation installer ran without a terminal: %v", f.runner.calls)
+	}
+	if !isExecutable(f.bin("rn-pad")) || !isExecutable(f.bin("quill")) {
+		t.Fatalf("manual dictation must not hold back the other applications: %v", f.runner.calls)
+	}
+
+	f.env.Interactive = true
+	f.mustApply()
+	if f.runner.count("omarchy install") != 1 || !f.runner.installed["zapfast-bin"] {
+		t.Fatalf("interactive rerun must finish dictation and AUR: %v", f.runner.calls)
+	}
+}
+
 func TestOfflinePlanIsPendingAndApplyFails(t *testing.T) {
 	f := newFixture(t)
 	f.mustApply()
