@@ -253,6 +253,10 @@ func (s *Step) inspectBase() (*inspected, error) {
 
 const notEncrypted = "the root disk is not encrypted; nothing to do"
 
+// laptopSkipped is the laptop-profile outcome: TPM auto-unlock is a
+// desktop-only decision (the laptop asks the LUKS password at every boot).
+const laptopSkipped = "skipped on the laptop profile (" + engine.ProfileEnvVar + "=laptop): TPM auto-unlock is desktop-only"
+
 // rootUUID finds the root LUKS UUID in the kernel cmdline. It returns "" when
 // the root is not encrypted, and an error when it is but the disk cannot be
 // identified: writing another disk's UUID would leave the machine unbootable.
@@ -748,6 +752,9 @@ func rootPlan(ctx context.Context, env *engine.Env, in *inspected) (engine.Plan,
 // world-readable status stamp and never invoke privileged commands; root runs
 // also verify the live LUKS2 TPM token.
 func (s *Step) Plan(ctx context.Context, env *engine.Env) (engine.Plan, error) {
+	if env.LaptopProfile() {
+		return engine.Plan{Status: engine.StateSatisfied, Summary: laptopSkipped, Changes: []engine.Action{}}, nil
+	}
 	in, err := s.inspectBase()
 	if err != nil {
 		return engine.Plan{}, err
@@ -832,6 +839,9 @@ func writeStatus(cfg Config, status Status) error {
 // interactively, and only then writes the final world-readable status stamp
 // (which clears the pending flag).
 func (s *Step) Apply(ctx context.Context, env *engine.Env, _ engine.Plan) (engine.ApplyOutcome, error) {
+	if env.LaptopProfile() {
+		return engine.ApplyOutcome{Message: laptopSkipped}, nil
+	}
 	in, err := s.inspectBase()
 	if err != nil {
 		return engine.ApplyOutcome{}, err
@@ -1001,6 +1011,9 @@ func (s *Step) Apply(ctx context.Context, env *engine.Env, _ engine.Plan) (engin
 // the live token (metadata PCRs + test-passphrase); non-root checks the
 // current-boot status stamp without invoking privileged commands.
 func (s *Step) Verify(ctx context.Context, env *engine.Env) (engine.VerifyResult, error) {
+	if env.LaptopProfile() {
+		return engine.VerifyResult{StepID: ID, OK: true}, nil
+	}
 	in, err := s.inspectBase()
 	if err != nil {
 		return engine.VerifyResult{}, err

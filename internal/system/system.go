@@ -101,5 +101,6 @@ func NewEnv() (*engine.Env, error) {
 		Runner:          ExecRunner{},
 		IsRoot:          os.Geteuid() == 0,
 		Exe:             exeName(),
+		Profile:         os.Getenv(engine.ProfileEnvVar),
 	}, nil
 }

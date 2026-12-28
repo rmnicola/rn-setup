@@ -91,6 +91,35 @@ func TestApplyInstallsBacksUpAndSettles(t *testing.T) {
 	}
 }
 
+func TestLaptopProfileSkipsOnboardBluetoothRule(t *testing.T) {
+	step, env, _, root := setup(t)
+	env.Profile = "laptop"
+	plan, err := step.Plan(context.Background(), env)
+	if err != nil || plan.Status != engine.StatePending || len(plan.Changes) != len(files)+2 {
+		t.Fatalf("laptop plan: %+v, %v", plan, err)
+	}
+	for _, a := range plan.Changes {
+		if strings.Contains(a.Target, "60-disable-onboard-bluetooth") {
+			t.Fatalf("laptop plan must skip the onboard Bluetooth rule: %+v", a)
+		}
+	}
+	if !strings.Contains(strings.Join(plan.RootArgv, " "), "RN_SETUP_PROFILE=laptop") {
+		t.Fatalf("root argv must carry the profile: %v", plan.RootArgv)
+	}
+
+	env.IsRoot = true
+	if _, err := step.Apply(context.Background(), env, engine.Plan{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "etc/udev/rules.d/60-disable-onboard-bluetooth.rules")); !os.IsNotExist(err) {
+		t.Errorf("laptop apply installed the onboard Bluetooth rule: %v", err)
+	}
+	// The skipped rule does not fail verify on the laptop profile.
+	if res, err := step.Verify(context.Background(), env); err != nil || !res.OK {
+		t.Fatalf("laptop verify: %+v, %v", res, err)
+	}
+}
+
 func TestVerifyReportsDrift(t *testing.T) {
 	step, env, runner, _ := setup(t)
 	runner.installed = true

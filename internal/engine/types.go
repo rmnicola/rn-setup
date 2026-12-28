@@ -127,6 +127,10 @@ type Env struct {
 	// the human CLI only: never in --json/agent mode and never by the TUI,
 	// so automated runs can never block on (or leak through) a prompt.
 	Interactive bool
+	// Profile is the machine profile from $RN_SETUP_PROFILE ("laptop"
+	// selects the laptop profile; empty/other means the desktop default).
+	// Steps use LaptopProfile to skip desktop-only work.
+	Profile string
 	// Exe is how to call this program from a shell; empty means "rn-setup".
 	Exe string
 	// Logf receives human-readable progress logs. It may be nil.
@@ -147,6 +151,18 @@ func (e *Env) Log(format string, args ...any) {
 	if e != nil && e.Logf != nil {
 		e.Logf(format, args...)
 	}
+}
+
+// ProfileEnvVar names the environment variable that selects the machine
+// profile (see Env.Profile).
+const ProfileEnvVar = "RN_SETUP_PROFILE"
+
+// LaptopProfile reports whether this environment runs under the laptop
+// profile, where desktop-only decisions do not apply (no TPM auto-unlock,
+// the onboard Bluetooth stays enabled). Everything else, including the
+// empty default, is the desktop profile.
+func (e *Env) LaptopProfile() bool {
+	return e != nil && strings.EqualFold(strings.TrimSpace(e.Profile), "laptop")
 }
 
 // LaunchersDir returns the applications directory for this environment.

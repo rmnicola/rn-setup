@@ -41,6 +41,13 @@ Implemented steps run in this order (hardware/devices first):
 
 Future steps (`system config`, `git`, etc.) plug into the same engine.
 
+Machine profile: `RN_SETUP_PROFILE=laptop` selects the laptop profile
+(empty/unset is the desktop default). On the laptop the `tpm` step is
+skipped entirely (LUKS asks the password at every boot) and the
+`hardware` step does not install the rule that disables the onboard
+Bluetooth adapter. The profile is carried across the root re-exec of
+`hardware`.
+
 ## Architecture
 
 ```text

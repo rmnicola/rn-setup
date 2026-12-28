@@ -260,6 +260,30 @@ func containsKind(actions []engine.Action, kind string) bool {
 	return false
 }
 
+func TestLaptopProfileSkipsTPM(t *testing.T) {
+	f := newFixture(t)
+	env := f.env(false)
+	env.Profile = "laptop"
+	step := stepFor(f)
+
+	plan, err := step.Plan(context.Background(), env)
+	if err != nil || plan.Status != engine.StateSatisfied || len(plan.Changes) != 0 || !strings.Contains(plan.Summary, "laptop") {
+		t.Fatalf("laptop plan = %+v, %v; want satisfied skip", plan, err)
+	}
+	if _, err := step.Apply(context.Background(), env, engine.Plan{}); err != nil {
+		t.Fatalf("laptop apply: %v", err)
+	}
+	if v, err := step.Verify(context.Background(), env); err != nil || !v.OK {
+		t.Fatalf("laptop verify = %+v, %v; want OK", v, err)
+	}
+	if len(f.runner.allCalls()) != 0 {
+		t.Errorf("laptop profile must not run any command: %+v", f.runner.allCalls())
+	}
+	if _, err := os.Stat(f.cfg.dropInPath()); !os.IsNotExist(err) {
+		t.Errorf("laptop profile wrote the drop-in: %v", err)
+	}
+}
+
 func TestPlanNonRootMissingConfigIsReadOnlyAndRequiresRoot(t *testing.T) {
 	f := newFixture(t)
 	env := f.env(false)

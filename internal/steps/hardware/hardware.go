@@ -40,11 +40,16 @@ type file struct {
 	kind   kind
 }
 
+// onboardBluetoothRuleSource is the desktop-only rule that disables the
+// onboard Bluetooth adapter in favour of the USB dongle; the laptop
+// profile uses its onboard adapter, so the rule is skipped there.
+const onboardBluetoothRuleSource = "udev/60-disable-onboard-bluetooth.rules"
+
 // files are what the step installs. The CIDOO keyboard rule belongs to the
 // keyboard step.
 var files = []file{
 	{"udev/60-atk-mouse.rules", "etc/udev/rules.d/60-atk-mouse.rules", udevRule},
-	{"udev/60-disable-onboard-bluetooth.rules", "etc/udev/rules.d/60-disable-onboard-bluetooth.rules", udevRule},
+	{onboardBluetoothRuleSource, "etc/udev/rules.d/60-disable-onboard-bluetooth.rules", udevRule},
 	{"udev/60-flydigi-vader4-wakeup.rules", "etc/udev/rules.d/60-flydigi-vader4-wakeup.rules", udevRule},
 	{"udev/62-shure-mv7plus.rules", "etc/udev/rules.d/62-shure-mv7plus.rules", udevRule},
 	{"hardware/firmware/rtl8761bu_fw.bin", "usr/lib/firmware/updates/rtl_bt/rtl8761bu_fw.bin", firmware},
@@ -70,7 +75,7 @@ func (s *Step) ID() string        { return ID }
 func (s *Step) Title() string     { return "Devices: udev rules, Bluetooth firmware and keyd" }
 func (s *Step) Destructive() bool { return false }
 func (s *Step) Description() string {
-	return "Install the udev rules, the RTL8761BU Bluetooth firmware and the keyd remap from the Dotfiles checkout, and enable keyd."
+	return "Install the udev rules, the RTL8761BU Bluetooth firmware and the keyd remap from the Dotfiles checkout, and enable keyd. On the laptop profile (" + engine.ProfileEnvVar + "=laptop) the rule disabling the onboard Bluetooth is skipped."
 }
 
 func (s *Step) targetPath(f file) string {
@@ -81,8 +86,10 @@ func (s *Step) targetPath(f file) string {
 	return filepath.Join(root, filepath.FromSlash(f.target))
 }
 
-// rootArgv names the checkout, because $HOME is root's under sudo.
-func (s *Step) rootArgv(dotfiles string) []string {
+// rootArgv names the checkout, because $HOME is root's under sudo, and
+// carries the machine profile across sudo (which strips the environment),
+// so the root run skips the same desktop-only files.
+func (s *Step) rootArgv(env *engine.Env, dotfiles string) []string {
 	exe := s.cfg.SelfExe
 	if exe == "" {
 		var err error
@@ -90,7 +97,11 @@ func (s *Step) rootArgv(dotfiles string) []string {
 			exe = "rn-setup"
 		}
 	}
-	return []string{"env", links.DotfilesEnv + "=" + dotfiles, exe, "apply", "--only", ID, "--yes"}
+	argv := []string{"env", links.DotfilesEnv + "=" + dotfiles}
+	if env != nil && env.Profile != "" {
+		argv = append(argv, engine.ProfileEnvVar+"="+env.Profile)
+	}
+	return append(argv, exe, "apply", "--only", ID, "--yes")
 }
 
 type pendingFile struct {
@@ -131,6 +142,9 @@ func (s *Step) inspect(ctx context.Context, env *engine.Env) (state, error) {
 	}
 	st := state{dotfiles: dotfiles}
 	for _, f := range files {
+		if env.LaptopProfile() && f.source == onboardBluetoothRuleSource {
+			continue
+		}
 		data, err := os.ReadFile(filepath.Join(dotfiles, "config", filepath.FromSlash(f.source)))
 		if err != nil {
 			return state{}, fmt.Errorf("read device file: %w", err)
@@ -199,7 +213,7 @@ func (s *Step) Plan(ctx context.Context, env *engine.Env) (engine.Plan, error) {
 		Summary:      fmt.Sprintf("apply %d device change(s)", len(changes)),
 		Changes:      changes,
 		RequiresRoot: true,
-		RootArgv:     s.rootArgv(st.dotfiles),
+		RootArgv:     s.rootArgv(env, st.dotfiles),
 	}, nil
 }
 
@@ -253,7 +267,7 @@ func (s *Step) Apply(ctx context.Context, env *engine.Env, _ engine.Plan) (engin
 		return engine.ApplyOutcome{}, &engine.RootRequiredError{
 			StepID: ID,
 			Reason: "root privileges required to install device files and enable keyd",
-			Argv:   append([]string{"sudo"}, s.rootArgv(st.dotfiles)...),
+			Argv:   append([]string{"sudo"}, s.rootArgv(env, st.dotfiles)...),
 		}
 	}
 
