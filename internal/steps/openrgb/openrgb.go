@@ -97,6 +97,15 @@ func detectDevice(ctx context.Context, env *engine.Env) (*Device, error) {
 	if len(devices) == 0 {
 		return nil, nil
 	}
+	// Prefer the motherboard Aura/ASUS controller the step exists for; any
+	// other device at id 0 (keyboard, DRAM, ...) must not be turned off by
+	// mistake. Fall back to id 0, then to the first device.
+	for i := range devices {
+		name := strings.ToLower(devices[i].Name)
+		if strings.Contains(name, "aura") || strings.Contains(name, "asus") {
+			return &devices[i], nil
+		}
+	}
 	for i := range devices {
 		if devices[i].ID == 0 {
 			return &devices[i], nil

@@ -606,6 +606,22 @@ func TestParseDevicesAndDeviceZeroPreference(t *testing.T) {
 	}
 }
 
+func TestDetectDevicePrefersAuraAsusOverIDZero(t *testing.T) {
+	for output, want := range map[string]string{
+		"0: Some Keyboard\n2: ASUS ROG Strix\n":          "openrgb -d 2 -m Off",
+		"0: Some DRAM\n3: AURA LED Controller\n":         "openrgb -d 3 -m Off",
+		"0: Some Keyboard\n1: Generic Controller\n":      "openrgb -d 0 -m Off",
+		"5: Generic Controller\n6: Another Controller\n": "openrgb -d 5 -m Off",
+	} {
+		f := newFixture(t, true)
+		f.runner.listOutput = output
+		plan, err := New().Plan(context.Background(), f.env(false))
+		if err != nil || len(plan.Changes) != 1 || !strings.Contains(plan.Changes[0].Description, want) {
+			t.Errorf("output %q: plan = %+v, %v; want %q", output, plan, err, want)
+		}
+	}
+}
+
 func TestRootApplyInstallNoDeviceSkip(t *testing.T) {
 	f := newFixture(t, false)
 	f.runner.listOutput = ""
