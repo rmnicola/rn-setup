@@ -315,7 +315,11 @@ error, and a machine without one has nothing to do.
 - **Status stamp**: only after success root Apply atomically writes
   `/var/lib/rn-setup/tpm-status.json` (mode 0644, world-readable, no secrets)
   containing `boot_id`, `luks_uuid`, `verified`, `tpm2_pcrs`, `verified_at`
-  and optional `reboot_required`.
+  and optional `reboot_required`/`rebuild_pending`. The 0644 mode is
+  deliberate and accepted: the stamp carries no secret (a boot id, a disk
+  UUID, PCR numbers and booleans), and non-root Plan/Verify must be able
+  to read it without sudo — restricting it to root would make the stamp
+  unreadable for them and the plan permanently pending.
 - **Non-root behavior**: Plan/Status/Verify read only world-readable files
   (`/etc/...`, `/proc/cmdline`, `/proc/sys/kernel/random/boot_id`, the status
   stamp) and never prompt or run `cryptsetup`. If configs are missing/wrong or
