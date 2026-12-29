@@ -434,7 +434,14 @@ Port of `setup/modules/links.sh` from `rmnicola/Dotfiles`. Never needs root.
   backup directory is never reused.
 - A target whose parent directory is itself a link into the checkout is
   refused, because backing it up would move the versioned file.
-- **Verify** lists each missing or wrong link.
+- **Copy-seeds** (files whose live writers own the content) are copied from
+  `config/` only when the live target is absent, never symlinked or restored:
+  `omarchy/shell.json`, `omarchy-plume/settings.json`,
+  `omarchy-plume/looks.json`, `omarchy-todoist/views.json` and
+  `rn-pad-tv/config.json`. A regular live file verifies regardless of
+  divergence; a legacy symlink is converted to a copy, and any other type is
+  refused.
+- **Verify** lists each missing or wrong link and each missing/wrong seed.
 
 ## Implemented step: `apps`
 

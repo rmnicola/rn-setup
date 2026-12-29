@@ -52,6 +52,8 @@ func defaultSeeds() []Seed {
 		{Source: "omarchy/shell.json", Target: ".config/omarchy/shell.json"},
 		{Source: "omarchy-plume/settings.json", Target: ".local/state/omarchy-plume/settings.json"},
 		{Source: "omarchy-plume/looks.json", Target: ".local/state/omarchy-plume/looks.json"},
+		{Source: "omarchy-todoist/views.json", Target: ".config/omarchy-todoist/views.json"},
+		{Source: "rn-pad-tv/config.json", Target: ".config/rn-pad-tv/config.json"},
 	}
 }
 

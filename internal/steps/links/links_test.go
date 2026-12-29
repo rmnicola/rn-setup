@@ -34,6 +34,8 @@ func newFixture(t *testing.T, manifest string) *fixture {
 	f.write(filepath.Join(f.dotfiles, "config/omarchy/shell.json"), "{\"seed\":true}\n")
 	f.write(filepath.Join(f.dotfiles, "config/omarchy-plume/settings.json"), "{\"plume\":true}\n")
 	f.write(filepath.Join(f.dotfiles, "config/omarchy-plume/looks.json"), "{\"looks\":true}\n")
+	f.write(filepath.Join(f.dotfiles, "config/omarchy-todoist/views.json"), "{\"views\":true}\n")
+	f.write(filepath.Join(f.dotfiles, "config/rn-pad-tv/config.json"), "{\"tv\":true}\n")
 	if err := os.MkdirAll(f.home, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +110,7 @@ func kinds(actions []engine.Action) []string {
 func TestFreshLinkAndIdempotentRerun(t *testing.T) {
 	f := newFixture(t, manifest)
 	p := f.plan()
-	if p.Status != engine.StatePending || p.RequiresRoot || !reflect.DeepEqual(kinds(p.Changes), []string{"link", "link", "seed_copy", "seed_copy", "seed_copy"}) {
+	if p.Status != engine.StatePending || p.RequiresRoot || !reflect.DeepEqual(kinds(p.Changes), []string{"link", "link", "seed_copy", "seed_copy", "seed_copy", "seed_copy", "seed_copy"}) {
 		t.Fatalf("unexpected plan: %+v", p)
 	}
 	if entries, _ := os.ReadDir(f.home); len(entries) != 0 {
@@ -154,7 +156,7 @@ func TestCollisionsAreBackedUp(t *testing.T) {
 	f.write(filepath.Join(f.home, ".config/zsh/custom"), "my zsh")
 
 	p := f.plan()
-	if !reflect.DeepEqual(kinds(p.Changes), []string{"backup", "link", "backup", "link", "seed_copy", "seed_copy", "seed_copy"}) {
+	if !reflect.DeepEqual(kinds(p.Changes), []string{"backup", "link", "backup", "link", "seed_copy", "seed_copy", "seed_copy", "seed_copy", "seed_copy"}) {
 		t.Fatalf("unexpected changes: %+v", p.Changes)
 	}
 	f.apply()
@@ -271,7 +273,7 @@ func TestDotfilesDirFromEnvironmentAndDefault(t *testing.T) {
 	f := newFixture(t, manifest)
 	f.step = New()
 	t.Setenv(DotfilesEnv, f.dotfiles)
-	if p := f.plan(); len(p.Changes) != 5 {
+	if p := f.plan(); len(p.Changes) != 7 {
 		t.Fatalf("env checkout plan = %+v", p)
 	}
 	t.Setenv(DotfilesEnv, "")
@@ -279,10 +281,14 @@ func TestDotfilesDirFromEnvironmentAndDefault(t *testing.T) {
 	f.write(filepath.Join(f.home, DefaultDotfilesRelative, "config/omarchy/shell.json"), "{}\n")
 	f.write(filepath.Join(f.home, DefaultDotfilesRelative, "config/omarchy-plume/settings.json"), "{}\n")
 	f.write(filepath.Join(f.home, DefaultDotfilesRelative, "config/omarchy-plume/looks.json"), "{}\n")
+	f.write(filepath.Join(f.home, DefaultDotfilesRelative, "config/omarchy-todoist/views.json"), "{}\n")
+	f.write(filepath.Join(f.home, DefaultDotfilesRelative, "config/rn-pad-tv/config.json"), "{}\n")
 	// Regular live seed files count as satisfied even on an empty manifest.
 	f.write(filepath.Join(f.home, ".config/omarchy/shell.json"), "{}\n")
 	f.write(filepath.Join(f.home, ".local/state/omarchy-plume/settings.json"), "{}\n")
 	f.write(filepath.Join(f.home, ".local/state/omarchy-plume/looks.json"), "{}\n")
+	f.write(filepath.Join(f.home, ".config/omarchy-todoist/views.json"), "{}\n")
+	f.write(filepath.Join(f.home, ".config/rn-pad-tv/config.json"), "{}\n")
 	if p := f.plan(); p.Status != engine.StateSatisfied {
 		t.Fatalf("default checkout plan = %+v", p)
 	}
@@ -295,7 +301,7 @@ func TestVerifyReportsMissingAndWrong(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v.OK || len(v.Problems) != 5 || !strings.Contains(v.Problems[0], "link missing: ~/.config/foot/foot.ini") || !strings.Contains(v.Problems[1], "link wrong: ~/.config/zsh") || !strings.Contains(v.Problems[2], "seed missing: ~/.config/omarchy/shell.json") || !strings.Contains(v.Problems[3], "seed missing: ~/.local/state/omarchy-plume/settings.json") || !strings.Contains(v.Problems[4], "seed missing: ~/.local/state/omarchy-plume/looks.json") {
+	if v.OK || len(v.Problems) != 7 || !strings.Contains(v.Problems[0], "link missing: ~/.config/foot/foot.ini") || !strings.Contains(v.Problems[1], "link wrong: ~/.config/zsh") || !strings.Contains(v.Problems[2], "seed missing: ~/.config/omarchy/shell.json") || !strings.Contains(v.Problems[3], "seed missing: ~/.local/state/omarchy-plume/settings.json") || !strings.Contains(v.Problems[4], "seed missing: ~/.local/state/omarchy-plume/looks.json") || !strings.Contains(v.Problems[5], "seed missing: ~/.config/omarchy-todoist/views.json") || !strings.Contains(v.Problems[6], "seed missing: ~/.config/rn-pad-tv/config.json") {
 		t.Fatalf("verify = %+v", v)
 	}
 	f.apply()
@@ -322,6 +328,31 @@ func TestPlumeSeedsCopiedOnlyWhenAbsent(t *testing.T) {
 	}
 	if got := f.read(settings); !strings.Contains(got, "edited") {
 		t.Fatalf("live plume settings overwritten: %q", got)
+	}
+}
+
+func TestTodoistAndTVSeedsCopiedOnlyWhenAbsent(t *testing.T) {
+	f := newFixture(t, manifest)
+	views := filepath.Join(f.home, ".config/omarchy-todoist/views.json")
+	tv := filepath.Join(f.home, ".config/rn-pad-tv/config.json")
+	f.apply()
+	if got := f.read(views); got != "{\"views\":true}\n" {
+		t.Fatalf("todoist views seed = %q", got)
+	}
+	if got := f.read(tv); got != "{\"tv\":true}\n" {
+		t.Fatalf("rn-pad-tv seed = %q", got)
+	}
+	// Both live files are written by their apps: edits are kept, never reseeded.
+	f.write(views, "{\"edited\":true}\n")
+	f.write(tv, "{\"host\":\"local-tv\"}\n")
+	if res := f.apply(); res.Status != "satisfied" {
+		t.Fatalf("re-apply = %+v, want satisfied", res)
+	}
+	if got := f.read(views); !strings.Contains(got, "edited") {
+		t.Fatalf("live todoist views overwritten: %q", got)
+	}
+	if got := f.read(tv); !strings.Contains(got, "local-tv") {
+		t.Fatalf("live rn-pad-tv config overwritten: %q", got)
 	}
 }
 
