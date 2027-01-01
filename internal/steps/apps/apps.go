@@ -1,6 +1,6 @@
 // Package apps implements the applications step: Superwhisper dictation,
 // Firefox and its theme, rn-pad, Yapfast (Discord), ZapFast (WhatsApp),
-// Kodi (Emby media center) and Quill (Telegram).
+// Quill (Telegram), Jellyfin MPV Shim and the bar/desktop extras.
 // Versions are never pinned: every install takes the latest one available.
 package apps
 
@@ -23,12 +23,10 @@ import (
 const ID = "apps"
 
 const (
-	// SuperwhisperPackage, FirefoxPackage and KodiPackage are the pacman packages.
+	// SuperwhisperPackage, FirefoxPackage and JellyfinShimPackage are the pacman packages.
 	SuperwhisperPackage = "superwhisper-bin"
 	FirefoxPackage      = "firefox"
-	KodiPackage         = "kodi-gles"
-	// KodiJoystickPackage lets Kodi read game controllers.
-	KodiJoystickPackage = "kodi-addon-peripheral-joystick"
+	JellyfinShimPackage = "jellyfin-mpv-shim"
 	// EvolutionPackage signs in to Google and holds the calendars that the bar
 	// clock shows.
 	EvolutionPackage = "evolution"
@@ -62,7 +60,7 @@ const (
 )
 
 // Packages are the pacman packages, installed under a single authorization.
-var Packages = []string{SuperwhisperPackage, FirefoxPackage, KodiPackage, KodiJoystickPackage, EvolutionPackage, ICalendarPackage, RecurringPackage, ControllerPackage, TorrentPackage, ZshPackage, ZshHighlightPackage, ZshCompletionsPackage}
+var Packages = []string{SuperwhisperPackage, FirefoxPackage, JellyfinShimPackage, EvolutionPackage, ICalendarPackage, RecurringPackage, ControllerPackage, TorrentPackage, ZshPackage, ZshHighlightPackage, ZshCompletionsPackage}
 
 // AURPackages are built and installed by Omarchy's AUR helper, which runs as the
 // user and asks for the sudo password itself: Yapfast (Discord) and ZapFast
@@ -91,7 +89,7 @@ func (s *Step) ID() string        { return ID }
 func (s *Step) Title() string     { return "Install applications" }
 func (s *Step) Destructive() bool { return false }
 func (s *Step) Description() string {
-	return "Install the latest Superwhisper dictation, Firefox (with the system light/dark theme), rn-pad, Yapfast (Discord), ZapFast (WhatsApp), Kodi (Emby media center), qBittorrent, Zsh, Quill (Telegram) and Evolution (Google calendars for the bar)."
+	return "Install the latest Superwhisper dictation, Firefox (with the system light/dark theme), rn-pad, Yapfast (Discord), ZapFast (WhatsApp), Jellyfin MPV Shim, qBittorrent, Zsh, Quill (Telegram) and Evolution (Google calendars for the bar)."
 }
 
 func installArgv(packages []string) []string {

@@ -25,7 +25,7 @@ Implemented steps run in this order (hardware/devices first):
 6. `links` — symlink every `links.manifest` entry of the Dotfiles checkout into
    `$HOME`, backing up anything already there.
 7. `apps` — install the latest Superwhisper dictation, Firefox (and its
-   theme), Kodi, Evolution, qBittorrent, Zsh, rn-pad, Yapfast, ZapFast and Quill.
+   theme), Jellyfin MPV Shim, Evolution, qBittorrent, Zsh, rn-pad, Yapfast, ZapFast and Quill.
 8. `calendar` — add the `tmn73.calendar` shell plugin that the Dotfiles bar
    clock (`rn.clock`) is built on. Connecting Google is manual, with
    `rn-agenda-contas` from Dotfiles.
@@ -449,7 +449,7 @@ Port of `setup/modules/apps.sh` from `rmnicola/Dotfiles`. Versions are never
 pinned.
 
 - **Packages** (root): the missing ones of `superwhisper-bin`, `firefox`,
-  `kodi-gles`, `kodi-addon-peripheral-joystick`, `evolution`, `qbittorrent`,
+  `jellyfin-mpv-shim`, `evolution`, `qbittorrent`,
   `steam-devices` (controller and uinput access for rn-pad), `zsh`,
   `zsh-syntax-highlighting`, `zsh-completions` (the login shell set up in Dotfiles),
   `python-icalendar` and `python-recurring-ical-events` are installed by one `pacman -S --noconfirm --needed -- <missing>` command, so there is a
